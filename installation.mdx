@@ -1,0 +1,211 @@
+---
+title: "Installation"
+description: "Install pgBackRest from packages or build from source on Debian/Ubuntu and RHEL/Rocky Linux."
+---
+
+## Install from packages
+
+Installing from a package is the recommended approach. Packages are available from the official PostgreSQL repositories, which are maintained by the PostgreSQL Global Development Group and stay in sync with new pgBackRest releases.
+
+<Tabs>
+  <Tab title="Debian / Ubuntu">
+    <Steps>
+      <Step title="Add the PostgreSQL apt repository">
+        If you have not already added the PostgreSQL apt repository, install the repository configuration package:
+
+        ```bash
+        sudo apt-get install -y curl ca-certificates
+        sudo install -d /usr/share/postgresql-common/pgdg
+        sudo curl -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+            --fail https://www.postgresql.org/media/keys/ACCC4CF8.asc
+        sudo sh -c 'echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] \
+            https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
+            > /etc/apt/sources.list.d/pgdg.list'
+        sudo apt-get update
+        ```
+      </Step>
+      <Step title="Install pgBackRest">
+        ```bash
+        sudo apt-get install -y pgbackrest
+        ```
+      </Step>
+      <Step title="Verify the installation">
+        ```bash
+        pgbackrest version
+        ```
+
+        You should see output similar to `pgBackRest 2.58.0`.
+      </Step>
+    </Steps>
+  </Tab>
+  <Tab title="RHEL / Rocky Linux">
+    <Steps>
+      <Step title="Add the PostgreSQL yum repository">
+        Install the PostgreSQL yum repository for your distribution. Replace `9` with your RHEL/Rocky major version (e.g. `8` or `9`):
+
+        ```bash
+        sudo dnf install -y https://download.postgresql.org/pub/repos/yum/reporpms/EL-9-x86_64/pgdg-redhat-repo-latest.noarch.rpm
+        sudo dnf -qy module disable postgresql
+        ```
+      </Step>
+      <Step title="Install pgBackRest">
+        ```bash
+        sudo dnf install -y pgbackrest
+        ```
+      </Step>
+      <Step title="Verify the installation">
+        ```bash
+        pgbackrest version
+        ```
+
+        You should see output similar to `pgBackRest 2.58.0`.
+      </Step>
+    </Steps>
+  </Tab>
+</Tabs>
+
+---
+
+## Build from source
+
+If packages are not available for your distribution or you need a specific build configuration, you can compile pgBackRest from source using the Meson build system.
+
+### Required dependencies
+
+Install the following libraries before building:
+
+| Library | Purpose |
+|---------|---------|
+| `libxml2` | Configuration and manifest parsing |
+| `libssl` / OpenSSL | TLS support and encryption |
+| `liblz4` | lz4 compression |
+| `libzstd` | Zstandard compression |
+| `libbz2` | bzip2 compression |
+| `zlib` | gzip compression |
+| `libssh2` | SFTP storage support (optional) |
+| `libpq` | PostgreSQL client library |
+
+<Tabs>
+  <Tab title="Debian / Ubuntu">
+    ```bash
+    sudo apt-get install -y \
+        meson gcc pkg-config \
+        libpq-dev libssl-dev libxml2-dev \
+        liblz4-dev libzstd-dev libbz2-dev libz-dev \
+        libssh2-1-dev
+    ```
+  </Tab>
+  <Tab title="RHEL / Rocky Linux">
+    ```bash
+    sudo dnf install -y \
+        meson gcc \
+        postgresql-devel openssl-devel libxml2-devel \
+        lz4-devel libzstd-devel bzip2-devel \
+        libssh2-devel
+    ```
+  </Tab>
+</Tabs>
+
+### Compile and install
+
+<Steps>
+  <Step title="Download the source">
+    Download and extract the source for the release you want to build. Replace `2.58.0` with the target version:
+
+    ```bash
+    mkdir -p /build
+    wget -q -O - \
+        https://github.com/pgbackrest/pgbackrest/archive/release/2.58.0.tar.gz | \
+        tar zx -C /build
+    ```
+  </Step>
+  <Step title="Configure with Meson">
+    ```bash
+    meson setup /build/pgbackrest-release-2.58.0/build /build/pgbackrest-release-2.58.0
+    ```
+  </Step>
+  <Step title="Compile with Ninja">
+    ```bash
+    ninja -C /build/pgbackrest-release-2.58.0/build
+    ```
+  </Step>
+  <Step title="Install the binary">
+    Copy the compiled binary to a directory on your `PATH`:
+
+    ```bash
+    sudo cp /build/pgbackrest-release-2.58.0/build/src/pgbackrest /usr/bin/pgbackrest
+    sudo chmod 755 /usr/bin/pgbackrest
+    ```
+
+    Install runtime dependencies (the build dependencies are not needed at runtime):
+
+    <Tabs>
+      <Tab title="Debian / Ubuntu">
+        ```bash
+        sudo apt-get install -y libxml2 libssh2-1
+        ```
+      </Tab>
+      <Tab title="RHEL / Rocky Linux">
+        ```bash
+        sudo dnf install -y libxml2 libssh2
+        ```
+      </Tab>
+    </Tabs>
+  </Step>
+</Steps>
+
+---
+
+## Post-installation setup
+
+After installing the binary, create the directories and configuration file that pgBackRest expects.
+
+<Steps>
+  <Step title="Create the log directory">
+    ```bash
+    sudo mkdir -p -m 770 /var/log/pgbackrest
+    sudo chown postgres:postgres /var/log/pgbackrest
+    ```
+  </Step>
+  <Step title="Create the configuration directory">
+    ```bash
+    sudo mkdir -p /etc/pgbackrest/conf.d
+    ```
+  </Step>
+  <Step title="Create an empty configuration file">
+    ```bash
+    sudo touch /etc/pgbackrest/pgbackrest.conf
+    sudo chmod 640 /etc/pgbackrest/pgbackrest.conf
+    sudo chown postgres:postgres /etc/pgbackrest/pgbackrest.conf
+    ```
+  </Step>
+  <Step title="Create the repository directory">
+    The repository stores backups and WAL archives. For a local repository:
+
+    ```bash
+    sudo mkdir -p -m 750 /var/lib/pgbackrest
+    sudo chown postgres:postgres /var/lib/pgbackrest
+    ```
+
+    <Tip>
+      For production environments, consider storing the repository on a separate volume or in a cloud object store (S3, Azure, GCS). See the Storage & Repositories guides for details.
+    </Tip>
+  </Step>
+  <Step title="Verify the installation">
+    Switch to the `postgres` user and confirm pgBackRest runs without errors:
+
+    ```bash
+    sudo -u postgres pgbackrest
+    ```
+
+    The command should print the pgBackRest help text. If you see a missing library error, install the runtime dependencies listed above.
+  </Step>
+</Steps>
+
+<Note>
+  The `postgres` user must be able to read `/etc/pgbackrest/pgbackrest.conf`. If you run pgBackRest as a dedicated `pgbackrest` user instead, adjust the ownership and group membership of the directories and config file accordingly.
+</Note>
+
+## Next steps
+
+With pgBackRest installed, follow the [Quick Start](/quickstart) guide to configure a stanza and run your first backup.

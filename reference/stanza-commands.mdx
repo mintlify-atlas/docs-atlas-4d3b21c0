@@ -1,0 +1,259 @@
+---
+title: "Stanza Commands"
+description: "Initialize, upgrade, and manage pgBackRest stanzas. Covers stanza-create, stanza-delete, stanza-upgrade, check, start, stop, and annotate."
+---
+
+A stanza is a named configuration for a PostgreSQL cluster within pgBackRest. These commands manage the lifecycle of a stanza and control whether pgBackRest operations are permitted.
+
+---
+
+## stanza-create
+
+Initializes the stanza directory structure and info files in the repository. Run this command once after adding a new stanza to `pgbackrest.conf` and before taking the first backup.
+
+`stanza-create` connects to the PostgreSQL cluster to read version and system identifier information, then writes `backup.info` and `archive.info` files for each configured repository.
+
+### Synopsis
+
+```bash
+pgbackrest [options] --stanza=<stanza> stanza-create
+```
+
+### Options
+
+<ParamField query="--stanza" type="string" required>
+  Name of the stanza to create.
+</ParamField>
+
+### Example
+
+```bash
+pgbackrest --stanza=main stanza-create
+```
+
+After creation, verify with:
+
+```bash
+pgbackrest --stanza=main check
+```
+
+<Note>
+  If the stanza directories already contain data (from a previous partial create or manual file placement), `stanza-create` will error unless the data matches the current PostgreSQL cluster. Remove unexpected files before retrying.
+</Note>
+
+---
+
+## stanza-upgrade
+
+Updates the `backup.info` and `archive.info` files in the repository after a major PostgreSQL version upgrade. Run this after performing `pg_upgrade` and before taking a new backup.
+
+`stanza-upgrade` reads the new PostgreSQL control file and updates the stanza metadata to reflect the new version and system identifier.
+
+### Synopsis
+
+```bash
+pgbackrest [options] --stanza=<stanza> stanza-upgrade
+```
+
+### Example
+
+After completing a major version upgrade (e.g. PostgreSQL 15 → 17):
+
+```bash
+# Stop pgBackRest operations first
+pgbackrest --stanza=main stop
+
+# Upgrade the stanza
+pgbackrest --stanza=main stanza-upgrade
+
+# Re-enable operations
+pgbackrest --stanza=main start
+
+# Take a new full backup
+pgbackrest --stanza=main --type=full backup
+```
+
+---
+
+## stanza-delete
+
+Permanently removes all backup and archive data for a stanza from the repository. This operation is irreversible.
+
+Before running `stanza-delete`, you must:
+1. Stop pgBackRest operations for the stanza with `pgbackrest stop`.
+2. Either shut down the PostgreSQL cluster or use `--force`.
+
+### Synopsis
+
+```bash
+pgbackrest [options] --stanza=<stanza> stanza-delete
+```
+
+### Options
+
+<ParamField query="--force" type="boolean" default="false">
+  Allow deletion even when PostgreSQL is running. By default, `stanza-delete` errors if the PostgreSQL `postmaster.pid` file exists. Use `--force` only when the PostgreSQL cluster is permanently decommissioned.
+</ParamField>
+
+### Example
+
+```bash
+# Create the stop file
+pgbackrest --stanza=main stop
+
+# Delete the stanza from all repositories
+pgbackrest --stanza=main stanza-delete
+```
+
+<Warning>
+  `stanza-delete` removes all backup files and WAL archives for the stanza. This cannot be undone. Ensure you no longer need any data from the stanza before proceeding.
+</Warning>
+
+---
+
+## check
+
+Validates the pgBackRest configuration and confirms that WAL archiving is working end-to-end. The `check` command:
+
+1. Connects to the PostgreSQL primary (and standby, if `backup-standby` is configured).
+2. Verifies that `pg-path` and the PostgreSQL version match the stanza metadata.
+3. Forces a WAL switch on the primary.
+4. Waits for the new WAL segment to appear in every configured repository.
+
+Run `check` after setting up a new stanza or after changing archiving configuration.
+
+### Synopsis
+
+```bash
+pgbackrest [options] --stanza=<stanza> check
+```
+
+### Options
+
+<ParamField query="--archive-timeout" type="string" default="60s">
+  Maximum time to wait for the WAL segment to appear in the archive after the WAL switch. Increase this value in environments with slow storage or high WAL generation rates.
+</ParamField>
+
+### Example
+
+```bash
+pgbackrest --stanza=main check
+```
+
+Successful output:
+
+```text
+INFO: check repo1 configuration (primary)
+INFO: check repo1 archive for WAL (primary)
+INFO: WAL segment 000000010000000000000001 successfully archived to '...'
+```
+
+---
+
+## start
+
+Removes the stop file created by `pgbackrest stop`, allowing pgBackRest operations to proceed. If no stanza is specified, the global stop file is removed, re-enabling all stanzas.
+
+### Synopsis
+
+```bash
+pgbackrest [options] [--stanza=<stanza>] start
+```
+
+### Examples
+
+Re-enable operations for a specific stanza:
+
+```bash
+pgbackrest --stanza=main start
+```
+
+Re-enable all stanzas globally:
+
+```bash
+pgbackrest start
+```
+
+---
+
+## stop
+
+Creates a stop file that prevents pgBackRest from running new operations for the specified stanza (or all stanzas if no stanza is given). Running processes are not interrupted unless `--force` is specified.
+
+Use `stop` before performing maintenance such as `stanza-delete` or `stanza-upgrade`.
+
+### Synopsis
+
+```bash
+pgbackrest [options] [--stanza=<stanza>] stop
+```
+
+### Options
+
+<ParamField query="--force" type="boolean" default="false">
+  Send a SIGTERM to all running pgBackRest processes for the stanza (or globally) after creating the stop file. Use with caution; this interrupts in-progress backups.
+</ParamField>
+
+### Examples
+
+Stop operations for a specific stanza:
+
+```bash
+pgbackrest --stanza=main stop
+```
+
+Stop all pgBackRest operations globally and terminate running processes:
+
+```bash
+pgbackrest --force stop
+```
+
+---
+
+## annotate
+
+Adds or updates key-value annotations on an existing backup. Annotations are stored in the backup manifest and appear in `pgbackrest info --output=json` output. They can be used to record metadata such as purpose, environment, or operator notes.
+
+### Synopsis
+
+```bash
+pgbackrest [options] --stanza=<stanza> --set=<backup-label> --annotation=<key>=<value> annotate
+```
+
+### Options
+
+<ParamField query="--set" type="string" required>
+  Label of the backup to annotate (e.g. `20240115-090000F`). The backup must exist in the repository.
+</ParamField>
+
+<ParamField query="--annotation" type="string" required>
+  Key-value annotation in `key=value` format. Can be specified multiple times to set multiple annotations. To remove an annotation, set its value to an empty string.
+</ParamField>
+
+### Example
+
+Add annotations to a backup:
+
+```bash
+pgbackrest --stanza=main \
+  --set=20240115-090000F \
+  --annotation=source=nightly-job \
+  --annotation=env=production \
+  annotate
+```
+
+Remove an annotation by setting it to an empty value:
+
+```bash
+pgbackrest --stanza=main \
+  --set=20240115-090000F \
+  --annotation=source= \
+  annotate
+```
+
+View annotations in JSON output:
+
+```bash
+pgbackrest --stanza=main --output=json info | \
+  jq '.[0].backup[-1].annotation'
+```

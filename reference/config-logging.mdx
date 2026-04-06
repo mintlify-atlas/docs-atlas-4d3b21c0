@@ -1,0 +1,189 @@
+---
+title: "Logging Options"
+description: "Reference for pgBackRest logging configuration including log levels, output destinations, file paths, and subprocess logging."
+---
+
+pgBackRest writes log output to the console, log files, and optionally stderr. Log options are set in the `[global]` section of the configuration file.
+
+See [Configuration](/reference/configuration) for an overview of the configuration file format and option precedence rules.
+
+## Log levels
+
+pgBackRest uses a hierarchical log level system. Setting a level includes all messages at that level and above (more severe).
+
+| Level | Description |
+|---|---|
+| `off` | No output |
+| `error` | Fatal errors that cause the command to fail |
+| `warn` | Non-fatal warnings |
+| `info` | High-level progress messages |
+| `detail` | Verbose progress including file counts and sizes |
+| `debug` | Internal state useful for troubleshooting |
+| `trace` | Extremely verbose; includes all internal operations |
+
+<Warning>
+  `debug` and `trace` levels produce very large amounts of output and can reveal sensitive values. Use them only for troubleshooting and revert to `info` or `warn` for normal operation.
+</Warning>
+
+## Console logging
+
+<ParamField body="log-level-console" type="string" default="warn">
+  Log level written to stdout. Accepted values: `off`, `error`, `warn`, `info`, `detail`, `debug`, `trace`.
+
+  ```ini
+  [global]
+  log-level-console=info
+  ```
+
+  Setting `info` displays key events such as backup start, WAL archiving, and completion. Setting `warn` (the default) shows only non-fatal warnings and errors — suitable for cron-driven jobs where output is captured by the scheduler.
+</ParamField>
+
+## File logging
+
+<ParamField body="log-level-file" type="string" default="info">
+  Log level written to the log file. Accepted values: `off`, `error`, `warn`, `info`, `detail`, `debug`, `trace`.
+
+  ```ini
+  [global]
+  log-level-file=detail
+  ```
+
+  <Tip>
+    Setting `log-level-file=detail` provides enough context to diagnose most issues without generating excessive log volume. `log-level-console` can remain at `warn` for clean terminal output while detailed records accumulate in the log file.
+  </Tip>
+</ParamField>
+
+<ParamField body="log-path" type="string" default="/var/log/pgbackrest">
+  Directory where log files are written. The directory must exist and be writable by the pgBackRest user.
+
+  ```ini
+  [global]
+  log-path=/var/log/pgbackrest
+  ```
+
+  Log files are named using the pattern `<stanza>-<command>.log`. For example, a backup of the `prod` stanza creates `/var/log/pgbackrest/prod-backup.log`.
+
+  Can also be set via environment variable: `export PGBACKREST_LOG_PATH=/var/log/pgbackrest`.
+</ParamField>
+
+## Stderr logging
+
+<ParamField body="log-level-stderr" type="string" default="off">
+  Log level written to stderr. Accepted values: `off`, `error`, `warn`, `info`, `detail`, `debug`, `trace`.
+
+  By default, no output goes to stderr. Enable this if your monitoring system or process supervisor captures stderr separately from stdout.
+
+  ```ini
+  [global]
+  log-level-stderr=error
+  ```
+</ParamField>
+
+## Log format
+
+<ParamField body="log-timestamp" type="boolean" default="y">
+  Prepend a timestamp to each log line. Disable only when an external log aggregator (e.g. journald, Fluentd) adds its own timestamps.
+
+  ```ini
+  [global]
+  log-timestamp=y
+  ```
+
+  With timestamps enabled, log lines follow this format:
+
+  ```
+  2024-04-06 14:23:01.412 P00   INFO: backup command begin 2.59.0
+  2024-04-06 14:23:02.108 P00   INFO: execute non-exclusive backup begin: primary
+  2024-04-06 14:23:02.215 P01 DETAIL: backup file /var/lib/postgresql/16/main/base/1/1259 (896KB, 12%)
+  ```
+
+  The format is: `timestamp PNN level: message`
+
+  - `timestamp` — date and time with milliseconds
+  - `PNN` — process number (`P00` is the main process; `P01`+ are parallel workers)
+  - `level` — log level of the message
+</ParamField>
+
+<ParamField body="log-subprocess" type="boolean" default="n">
+  Capture and include log output from spawned subprocesses (async worker, local workers, remote workers) in the main log file. Useful for diagnosing issues in parallel backup or remote operations.
+
+  ```ini
+  [global]
+  log-subprocess=y
+  ```
+
+  <Note>
+    Enabling `log-subprocess` at `debug` or `trace` level can produce extremely large log files. Use selectively and only when troubleshooting.
+  </Note>
+</ParamField>
+
+## Log file naming
+
+Log files are written to `log-path` with names in the format `<stanza>-<command>.log`. Each command and stanza combination has its own log file.
+
+| Log file | Written by |
+|---|---|
+| `prod-backup.log` | `pgbackrest --stanza=prod backup` |
+| `prod-restore.log` | `pgbackrest --stanza=prod restore` |
+| `prod-archive-push.log` | `archive_command` calling `archive-push` |
+| `prod-archive-get.log` | `restore_command` calling `archive-get` |
+| `prod-expire.log` | `pgbackrest --stanza=prod expire` |
+
+Log files are appended across runs. Consider configuring log rotation (e.g. with `logrotate`) to manage file size.
+
+## Example configurations
+
+### Minimal production configuration
+
+```ini
+[global]
+log-level-console=warn
+log-level-file=info
+log-path=/var/log/pgbackrest
+log-timestamp=y
+```
+
+### Verbose troubleshooting configuration
+
+```ini
+[global]
+log-level-console=detail
+log-level-file=debug
+log-path=/var/log/pgbackrest
+log-timestamp=y
+log-subprocess=y
+```
+
+### Monitoring-friendly configuration (stderr for errors)
+
+```ini
+[global]
+log-level-console=info
+log-level-file=detail
+log-level-stderr=error
+log-path=/var/log/pgbackrest
+log-timestamp=y
+```
+
+## Sample log output
+
+Output at the `info` level for a backup command:
+
+```
+2024-04-06 14:23:01.412 P00   INFO: backup command begin 2.59.0: --compress-type=zst --log-level-console=info --process-max=4 --repo1-path=/var/lib/pgbackrest --stanza=prod
+2024-04-06 14:23:02.108 P00   INFO: execute non-exclusive backup begin: primary
+2024-04-06 14:23:02.215 P00   INFO: backup start archive = 000000010000000200000001, lsn = 2/1000028
+2024-04-06 14:23:31.842 P00   INFO: full backup size = 1.2GB, file total = 2847
+2024-04-06 14:23:32.601 P00   INFO: backup stop archive = 000000010000000200000002, lsn = 2/2000000
+2024-04-06 14:23:33.019 P00   INFO: check archive for segment(s) 000000010000000200000001:000000010000000200000002
+2024-04-06 14:23:33.412 P00   INFO: new backup label = 20240406-142301F
+2024-04-06 14:23:33.518 P00   INFO: backup command end: completed successfully (32106ms)
+```
+
+Output at the `detail` level adds per-file and worker-level information:
+
+```
+2024-04-06 14:23:02.215 P01 DETAIL: backup file /var/lib/postgresql/16/main/base/1/1259 (896KB, 3%)
+2024-04-06 14:23:02.310 P02 DETAIL: backup file /var/lib/postgresql/16/main/base/1/2619 (544KB, 5%)
+2024-04-06 14:23:02.418 P03 DETAIL: backup file /var/lib/postgresql/16/main/global/pg_control (8KB, 5%)
+```

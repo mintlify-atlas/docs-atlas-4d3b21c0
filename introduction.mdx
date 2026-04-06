@@ -1,0 +1,83 @@
+---
+title: "Introduction"
+description: "pgBackRest is a reliable backup and restore solution for PostgreSQL that seamlessly scales to the largest databases and workloads."
+---
+
+## What is pgBackRest?
+
+pgBackRest is an open-source backup and restore tool for PostgreSQL. It is designed to handle everything from small single-server setups to large enterprise deployments with terabyte-scale databases. Where other tools struggle at scale, pgBackRest uses parallel processing, efficient compression algorithms, and a custom protocol to keep backup and restore times manageable.
+
+The current stable release is **v2.58.0**. pgBackRest is licensed under the [MIT license](https://github.com/pgbackrest/pgbackrest/blob/main/LICENSE) and is free to use for personal and commercial purposes.
+
+<Note>
+  pgBackRest supports ten versions of PostgreSQL: the five currently supported versions and the five most recent end-of-life versions. This gives you ample time to upgrade before losing backup tool support. The supported range is **PostgreSQL 10 through 17**.
+</Note>
+
+## Key features
+
+<CardGroup cols={2}>
+  <Card title="Parallel backup & restore" icon="bolt">
+    Compression is typically the bottleneck for backups. pgBackRest solves this with parallel processing and efficient algorithms like lz4 and zstd, dramatically reducing backup and restore times on multi-core systems.
+  </Card>
+  <Card title="Full, differential & incremental backups" icon="layer-group">
+    All three backup types are supported at the file level or block level. pgBackRest is not susceptible to the time-resolution issues of rsync, making differential and incremental backups safe without checksumming every file on each run.
+  </Card>
+  <Card title="Block-level backup" icon="cube">
+    Block-level backups save space by copying only the changed portions of files during differential and incremental backups, rather than copying entire files that have partially changed.
+  </Card>
+  <Card title="WAL archiving" icon="scroll">
+    Dedicated `archive-push` and `archive-get` commands handle WAL archiving with parallelism and asynchronous operation, providing the fastest possible response time to PostgreSQL even under heavy write loads.
+  </Card>
+  <Card title="S3, Azure & GCS support" icon="cloud">
+    Repositories can be stored in S3-compatible, Azure Blob Storage, or Google Cloud Storage object stores, enabling virtually unlimited capacity and retention without managing local disk.
+  </Card>
+  <Card title="Encryption" icon="lock">
+    The repository can be encrypted with a passphrase to secure backups at rest, whether they are stored locally or in a cloud object store. Encryption is always performed client-side.
+  </Card>
+  <Card title="Point-in-time recovery (PITR)" icon="clock-rotate-left">
+    WAL archiving combined with backup manifests enables recovery to any point in time, making it straightforward to recover from data corruption or accidental deletions.
+  </Card>
+  <Card title="Multiple repositories" icon="database">
+    Configure multiple repositories simultaneously — for example, a fast local repository for quick restores alongside a remote object store repository for long-term retention and off-site redundancy.
+  </Card>
+  <Card title="Delta restore" icon="arrows-rotate">
+    During a restore, pgBackRest checksums existing files and skips restoring files that already match the backup manifest. This dramatically speeds up restores when recovering in-place.
+  </Card>
+  <Card title="Backup integrity" icon="shield-check">
+    Checksums are calculated for every file during backup and verified on restore. pgBackRest waits for all required WAL segments to reach the repository before marking a backup complete.
+  </Card>
+  <Card title="Local & remote operation" icon="network-wired">
+    A custom TLS/SSH protocol allows pgBackRest to back up, restore, and archive locally or remotely with minimal configuration. Remote access to PostgreSQL is never required, enhancing security.
+  </Card>
+  <Card title="Backup resume" icon="rotate-right">
+    Interrupted backups can be resumed from the point they stopped. Already-copied files are verified by checksum before the transfer continues, saving time and reducing load.
+  </Card>
+</CardGroup>
+
+## Supported PostgreSQL versions
+
+pgBackRest supports ten PostgreSQL major versions at any given time:
+
+| Version | Status |
+|---------|--------|
+| PostgreSQL 17 | Supported |
+| PostgreSQL 16 | Supported |
+| PostgreSQL 15 | Supported |
+| PostgreSQL 14 | Supported |
+| PostgreSQL 13 | Supported |
+| PostgreSQL 12 | EOL (still supported by pgBackRest) |
+| PostgreSQL 11 | EOL (still supported by pgBackRest) |
+| PostgreSQL 10 | EOL (still supported by pgBackRest) |
+
+## Getting started
+
+The fastest way to get pgBackRest running is to follow the [Quick Start](/quickstart) guide. It walks you through installing pgBackRest, configuring a stanza, enabling WAL archiving, and performing your first backup and restore.
+
+<CardGroup cols={2}>
+  <Card title="Installation" icon="download" href="/installation">
+    Install pgBackRest from packages or build from source.
+  </Card>
+  <Card title="Quick Start" icon="rocket" href="/quickstart">
+    Configure pgBackRest and run your first backup end-to-end.
+  </Card>
+</CardGroup>

@@ -1,97 +1,91 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "pgBackRest — Reliable PostgreSQL Backup & Restore"
+description: "A high-performance, reliable backup and restore solution for PostgreSQL that scales from small databases to multi-terabyte workloads."
 ---
 
-## Setting up
+pgBackRest is an open-source backup and restore solution for PostgreSQL. It supports parallel processing, multiple cloud storage backends, AES-256 encryption, WAL archiving, and point-in-time recovery — all with minimal configuration.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Installation" icon="download" href="/installation">
+    Install pgBackRest on Debian/Ubuntu or RHEL/Rocky Linux and get the binary ready.
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Quick Start" icon="rocket" href="/quickstart">
+    Configure a stanza, set up archiving, and run your first backup in minutes.
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Command Reference" icon="terminal" href="/reference/commands">
+    Full reference for every pgBackRest command and its options.
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="Configuration" icon="sliders" href="/reference/configuration">
+    Learn every configuration option available in `pgbackrest.conf`.
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## Core features
 
-Everything you need to create world-class documentation.
+<CardGroup cols={2}>
+  <Card title="Backup & Restore" icon="database" href="/guides/backup">
+    Full, differential, and incremental backups — at file or block level — with parallel processing.
+  </Card>
+  <Card title="WAL Archiving" icon="clock-rotate-left" href="/guides/archiving">
+    Asynchronous WAL push and get with automatic de-duplication and integrity checks.
+  </Card>
+  <Card title="Cloud Storage" icon="cloud" href="/guides/repositories">
+    Store backups in S3, Azure Blob Storage, GCS, SFTP, or locally — with multiple repositories.
+  </Card>
+  <Card title="Encryption" icon="lock" href="/guides/encryption">
+    AES-256-CBC repository encryption to secure backups wherever they are stored.
+  </Card>
+  <Card title="Point-in-Time Recovery" icon="timeline" href="/guides/pitr">
+    Recover your database to any point in time using WAL replay.
+  </Card>
+  <Card title="Replication Support" icon="arrows-split-up-and-left" href="/guides/replication">
+    Back up from standby replicas to reduce load on the primary PostgreSQL host.
+  </Card>
+</CardGroup>
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+## Get started
 
-## Need inspiration?
+<Steps>
+  <Step title="Install pgBackRest">
+    Install the `pgbackrest` package from your OS package manager or build from source.
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+    ```bash
+    # Debian/Ubuntu
+    sudo apt-get install pgbackrest
+
+    # RHEL/Rocky Linux
+    sudo dnf install pgbackrest
+    ```
+  </Step>
+  <Step title="Create the configuration file">
+    Create `/etc/pgbackrest/pgbackrest.conf` with your stanza and repository settings.
+
+    ```ini /etc/pgbackrest/pgbackrest.conf
+    [demo]
+    pg1-path=/var/lib/postgresql/17/demo
+
+    [global]
+    repo1-path=/var/lib/pgbackrest
+    repo1-retention-full=2
+    start-fast=y
+    ```
+  </Step>
+  <Step title="Create the stanza">
+    Initialize the stanza — this creates the required info files in the repository.
+
+    ```bash
+    sudo -u pgbackrest pgbackrest --stanza=demo stanza-create
+    ```
+  </Step>
+  <Step title="Run your first backup">
+    Take a full backup of your PostgreSQL cluster.
+
+    ```bash
+    sudo -u pgbackrest pgbackrest --stanza=demo --type=full backup
+    ```
+  </Step>
+</Steps>
+
+<Note>
+  pgBackRest v2.58.0 is the current stable release. It supports PostgreSQL versions 10 through 17.
+</Note>

@@ -1,0 +1,171 @@
+---
+title: "Google Cloud Storage"
+description: "Configure pgBackRest to store backups and WAL archives in Google Cloud Storage."
+---
+
+pgBackRest supports storing repositories in Google Cloud Storage (GCS) and GCS-compatible object stores. Set `repo1-type=gcs` and provide the required connection options.
+
+<Note>
+The GCS bucket must be created before running `stanza-create`. pgBackRest does not create buckets automatically. The repository can live at the bucket root (`/`) but placing it in a subdirectory (e.g. `/demo`) is recommended so that other data can coexist in the same bucket without conflicts.
+</Note>
+
+## Required options
+
+| Option | Description |
+|---|---|
+| `repo1-gcs-bucket` | Name of the GCS bucket |
+| `repo1-gcs-key-type` | Authentication method: `service` (default), `token`, or `auto` |
+| `repo1-gcs-key` | Path to the service account JSON key file (required when `repo1-gcs-key-type=service`) |
+
+## Basic configuration
+
+<Steps>
+  <Step title="Create a service account and key">
+    In the GCP console (or via `gcloud`), create a service account and grant it the **Storage Object Admin** role on your bucket. Then generate and download a JSON key file.
+
+    ```bash
+    # Example using gcloud CLI
+    gcloud iam service-accounts create pgbackrest-sa \
+        --description="pgBackRest backup service account"
+
+    gsutil iam ch \
+        serviceAccount:pgbackrest-sa@PROJECT.iam.gserviceaccount.com:roles/storage.objectAdmin \
+        gs://my-pgbackrest-bucket
+
+    gcloud iam service-accounts keys create /etc/pgbackrest/gcs-key.json \
+        --iam-account=pgbackrest-sa@PROJECT.iam.gserviceaccount.com
+    ```
+
+    Restrict the key file to the pgBackRest process user:
+
+    ```bash
+    sudo chown postgres:postgres /etc/pgbackrest/gcs-key.json
+    sudo chmod 640 /etc/pgbackrest/gcs-key.json
+    ```
+  </Step>
+
+  <Step title="Add GCS options to pgbackrest.conf">
+    ```ini
+    [global]
+    repo1-type=gcs
+    repo1-path=/demo
+    repo1-gcs-bucket=my-pgbackrest-bucket
+    repo1-gcs-key=/etc/pgbackrest/gcs-key.json
+
+    [demo]
+    pg1-path=/var/lib/postgresql/14/main
+    ```
+
+    Because `service` is the default key type, `repo1-gcs-key-type=service` is optional but can be stated explicitly for clarity.
+  </Step>
+
+  <Step title="Create the stanza">
+    ```bash
+    pgbackrest --stanza=demo stanza-create
+    ```
+  </Step>
+
+  <Step title="Enable file bundling (recommended)">
+    File creation in GCS has higher latency than a local filesystem. Bundling small files together significantly improves backup and restore performance.
+
+    ```ini
+    [global]
+    repo1-bundle=y
+    ```
+  </Step>
+</Steps>
+
+## Authentication methods
+
+pgBackRest supports three key types, controlled by `repo1-gcs-key-type`.
+
+<Tabs>
+  <Tab title="Service account (default)">
+    Authenticate with a service account JSON key file. This is the most common method and works in any environment.
+
+    pgBackRest reads `client_email` and `private_key` from the JSON file, constructs a signed JWT, and exchanges it for a short-lived OAuth2 bearer token via the Google OAuth2 token endpoint. The token is automatically refreshed before it expires.
+
+    ```ini
+    [global]
+    repo1-type=gcs
+    repo1-gcs-key-type=service
+    repo1-gcs-key=/etc/pgbackrest/gcs-key.json
+    repo1-gcs-bucket=my-pgbackrest-bucket
+    ```
+  </Tab>
+
+  <Tab title="Auto (GCE instance)">
+    When running on a GCE instance (including GKE nodes) with a service account attached, set `repo1-gcs-key-type=auto`. pgBackRest fetches an OAuth2 token from the GCE instance metadata server at `metadata.google.internal` automatically. No key file is needed.
+
+    ```ini
+    [global]
+    repo1-type=gcs
+    repo1-path=/demo
+    repo1-gcs-bucket=my-pgbackrest-bucket
+    repo1-gcs-key-type=auto
+    ```
+
+    Ensure the instance or workload identity has the **Storage Object Admin** role on the bucket.
+  </Tab>
+
+  <Tab title="Token">
+    Provide a pre-obtained OAuth2 bearer token directly with `repo1-gcs-key-type=token` and `repo1-gcs-key=<token>`. This method is intended for testing and short-lived automation scenarios — the token is used as-is and is never refreshed.
+
+    ```ini
+    [global]
+    repo1-type=gcs
+    repo1-gcs-key-type=token
+    repo1-gcs-key=ya29.c.EXAMPLE
+    repo1-gcs-bucket=my-pgbackrest-bucket
+    ```
+  </Tab>
+</Tabs>
+
+## TLS and SSL options
+
+| Option | Default | Description |
+|---|---|---|
+| `repo1-storage-verify-tls` | `y` | Verify the server TLS certificate. Set to `n` only for testing. |
+| `repo1-storage-ca-file` | — | Path to a PEM CA bundle to use instead of the system CA store. |
+| `repo1-storage-ca-path` | — | Directory containing hashed CA certificates (OpenSSL `c_rehash` format). |
+
+## Requester pays buckets
+
+If the bucket has requester-pays enabled, set `repo1-gcs-user-project` to the project ID that will be billed for requests:
+
+```ini
+repo1-gcs-user-project=my-gcp-project-123456
+```
+
+## Complete example
+
+```ini
+[global]
+# GCS repository
+repo1-type=gcs
+repo1-path=/demo
+repo1-gcs-bucket=my-pgbackrest-bucket
+repo1-gcs-key=/etc/pgbackrest/gcs-key.json
+
+# Optional: client-side encryption
+repo1-cipher-type=aes-256-cbc
+repo1-cipher-pass=<strong-random-passphrase>
+
+# Performance tuning
+repo1-bundle=y
+process-max=4
+
+[global:archive-push]
+compress-level=3
+
+[demo]
+pg1-path=/var/lib/postgresql/14/main
+```
+
+Once configured, all pgBackRest commands work exactly as with a local repository:
+
+```bash
+pgbackrest --stanza=demo --log-level-console=info backup
+pgbackrest --stanza=demo info
+pgbackrest --stanza=demo --delta restore
+```

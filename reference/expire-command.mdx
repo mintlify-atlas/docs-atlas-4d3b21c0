@@ -1,0 +1,103 @@
+---
+title: "expire"
+description: "Enforce the configured retention policy by removing expired backups and WAL archive segments from the repository."
+---
+
+The `expire` command removes backups and WAL archive segments that no longer need to be retained according to the repository retention policy. It runs automatically after each successful `backup` by default (controlled by `--expire-auto`), but can also be run manually.
+
+When a full backup expires, all differential and incremental backups that depend on it also expire. WAL segments are expired when they are no longer required to make any retained backup recoverable.
+
+## Synopsis
+
+```bash
+pgbackrest [options] --stanza=<stanza> expire
+```
+
+## Options
+
+<ParamField query="--set" type="string">
+  Expire a specific backup by label (e.g. `20240101-120000F`). All backups dependent on this backup are also expired. Useful for manually removing a backup outside the normal retention policy. Cannot be combined with `--oldest`.
+</ParamField>
+
+<ParamField query="--oldest" type="boolean" default="false">
+  Expire the oldest full backup regardless of retention settings. Useful when disk space is critically low and an immediate cleanup is needed.
+</ParamField>
+
+<ParamField query="--dry-run" type="boolean" default="false">
+  Log what would be expired without actually deleting anything. Use this to preview the effect of a retention policy change before applying it.
+</ParamField>
+
+## Retention configuration
+
+Retention is configured in `pgbackrest.conf`, not as command-line flags. The following configuration options control retention behavior:
+
+| Option | Description |
+|---|---|
+| `repo1-retention-full` | Number of full backups (or days if `retention-full-type=time`) to retain. |
+| `repo1-retention-full-type` | How `retention-full` is interpreted: `count` (default) or `time` (days). |
+| `repo1-retention-diff` | Number of differential backups to retain. When set, older differentials are expired even if the parent full backup is still retained. |
+| `repo1-retention-archive` | Number of full backups worth of WAL archive to retain. Defaults to `repo1-retention-full`. |
+| `repo1-retention-archive-type` | Backup type that anchors archive retention: `full` (default), `diff`, or `incr`. |
+| `repo1-retention-history` | Number of years of backup history to keep in the repository manifest history. |
+
+<Warning>
+  If `repo1-retention-full` is not set, pgBackRest issues a warning and does not expire any full backups. Set this option to avoid unbounded repository growth.
+</Warning>
+
+### Example configuration
+
+```ini
+[global]
+repo1-path=/var/lib/pgbackrest
+repo1-retention-full=4
+repo1-retention-diff=6
+repo1-retention-archive=2
+```
+
+With this configuration:
+- The 4 most recent full backups are retained.
+- Up to 6 differential backups are retained across all retained full backups.
+- WAL archive is retained to cover the 2 most recent full backups.
+
+## How expiration works
+
+1. pgBackRest loads the backup catalog from the repository.
+2. It determines which full backups fall outside the retention window.
+3. For each expired full backup, all dependent differential and incremental backups are also marked for expiration.
+4. Backup manifest files are removed first (invalidating the backup), then the backup data files are deleted.
+5. WAL segments that are no longer needed to recover any retained backup are removed from the archive.
+
+The order of deletion (manifests before data) ensures that an interrupted expire does not leave partially deleted backups that appear valid.
+
+## Examples
+
+Run expire manually to apply the current retention policy:
+
+```bash
+pgbackrest --stanza=main expire
+```
+
+Preview what would be expired without deleting:
+
+```bash
+pgbackrest --stanza=main --dry-run expire
+```
+
+Expire a specific backup by label:
+
+```bash
+pgbackrest --stanza=main --set=20240101-120000F expire
+```
+
+Expire the oldest full backup immediately:
+
+```bash
+pgbackrest --stanza=main --oldest expire
+```
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Expire completed successfully |
+| `1` | Expire failed |

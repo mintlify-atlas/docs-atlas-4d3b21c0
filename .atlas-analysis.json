@@ -1,0 +1,125 @@
+{
+  "projectType": "cli-tool",
+  "projectName": "pgBackRest",
+  "projectDescription": "A reliable, high-performance PostgreSQL backup and restore solution supporting parallel processing, multiple cloud storage backends, encryption, and point-in-time recovery.",
+  "theme": "aspen",
+  "primaryColor": "#040404",
+  "lightColor": null,
+  "darkColor": null,
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "installation",
+              "quickstart"
+            ]
+          },
+          {
+            "group": "Core Operations",
+            "pages": [
+              "guides/backup",
+              "guides/restore",
+              "guides/archiving"
+            ]
+          },
+          {
+            "group": "Storage & Repositories",
+            "pages": [
+              "guides/repositories",
+              "guides/s3",
+              "guides/azure",
+              "guides/gcs"
+            ]
+          },
+          {
+            "group": "Advanced Topics",
+            "pages": [
+              "guides/retention",
+              "guides/encryption",
+              "guides/replication",
+              "guides/pitr",
+              "guides/monitoring"
+            ]
+          },
+          {
+            "group": "Operations",
+            "pages": [
+              "guides/stanza-management",
+              "guides/remote-operations",
+              "guides/performance"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Reference",
+        "groups": [
+          {
+            "group": "Command Reference",
+            "pages": [
+              "reference/commands",
+              "reference/backup-command",
+              "reference/restore-command",
+              "reference/archive-commands",
+              "reference/info-command",
+              "reference/expire-command",
+              "reference/verify-command",
+              "reference/stanza-commands"
+            ]
+          },
+          {
+            "group": "Configuration",
+            "pages": [
+              "reference/configuration",
+              "reference/config-general",
+              "reference/config-repository",
+              "reference/config-logging"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Parallel backup and restore with multi-process support",
+    "Full, differential, and incremental backups (file and block level)",
+    "S3, Azure, GCS, and SFTP repository support",
+    "AES-256-CBC encryption for backups at rest",
+    "WAL archiving with asynchronous push/get",
+    "Point-in-time recovery (PITR)",
+    "Multiple repository support for redundancy",
+    "Backup integrity via checksums and page verification",
+    "Delta restore to minimize restore time",
+    "Streaming compression (lz4, zstd, bzip2, gzip)",
+    "Replication and standby backup support",
+    "TLS/SSH remote operation with minimal configuration"
+  ],
+  "publicApiSurface": [
+    "pgbackrest backup",
+    "pgbackrest restore",
+    "pgbackrest archive-push",
+    "pgbackrest archive-get",
+    "pgbackrest info",
+    "pgbackrest expire",
+    "pgbackrest verify",
+    "pgbackrest check",
+    "pgbackrest stanza-create",
+    "pgbackrest stanza-delete",
+    "pgbackrest stanza-upgrade",
+    "pgbackrest start",
+    "pgbackrest stop",
+    "pgbackrest annotate",
+    "pgbackrest manifest",
+    "pgbackrest repo-ls",
+    "pgbackrest repo-get",
+    "pgbackrest repo-put",
+    "pgbackrest repo-rm",
+    "pgbackrest server",
+    "pgbackrest server-ping"
+  ]
+}

@@ -1,80 +1,194 @@
 ---
-title: "Quickstart"
-description: "Start building awesome documentation in minutes"
+title: "Quick Start"
+description: "Configure pgBackRest from scratch and take your first backup in under 10 minutes."
 ---
 
-## Get started in three steps
+This guide walks you through a complete pgBackRest setup on a single host: configure a stanza, enable WAL archiving, take a full backup, and restore it.
 
-Get your documentation site running locally and make your first customization.
+<Note>
+  This guide assumes pgBackRest is already installed and PostgreSQL is running. If you haven't installed pgBackRest yet, see the [Installation](/installation) guide.
+</Note>
 
-### Step 1: Set up your local environment
+<Steps>
+  <Step title="Create the configuration file">
+    Create `/etc/pgbackrest/pgbackrest.conf` with your stanza and global settings:
 
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
+    ```ini /etc/pgbackrest/pgbackrest.conf
+    [demo]
+    pg1-path=/var/lib/postgresql/17/demo
 
-### Step 2: Deploy your changes
+    [global]
+    repo1-path=/var/lib/pgbackrest
+    repo1-retention-full=2
+    start-fast=y
+    log-level-console=info
+    ```
 
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+    Replace `demo` with your stanza name and update `pg1-path` to match your PostgreSQL data directory. Check the actual path with:
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
+    ```bash
+    sudo -u postgres psql -c "SHOW data_directory;"
+    ```
+  </Step>
 
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
+  <Step title="Configure WAL archiving in PostgreSQL">
+    Enable archiving in `postgresql.conf`:
 
-### Step 3: Go live
+    ```ini postgresql.conf
+    archive_mode = on
+    archive_command = 'pgbackrest --stanza=demo archive-push %p'
+    ```
 
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+    Then reload PostgreSQL to apply the change:
+
+    ```bash
+    # Debian/Ubuntu
+    sudo pg_ctlcluster 17 demo reload
+
+    # RHEL/Rocky Linux
+    sudo systemctl reload postgresql-17
+    ```
+
+    <Warning>
+      `archive_mode` requires a PostgreSQL restart to take effect — a reload is not sufficient. If this is a new cluster, set `archive_mode` before starting PostgreSQL for the first time.
+    </Warning>
+  </Step>
+
+  <Step title="Create the stanza">
+    Initialize the stanza — this creates the required info files in the repository:
+
+    ```bash
+    sudo -u postgres pgbackrest --stanza=demo stanza-create
+    ```
+
+    Expected output:
+    ```
+    INFO: stanza-create command begin 2.58.0: ...
+    INFO: stanza-create for stanza 'demo' on repo1
+    INFO: stanza-create command end: completed successfully
+    ```
+  </Step>
+
+  <Step title="Check the configuration">
+    Verify that archiving is working correctly:
+
+    ```bash
+    sudo -u postgres pgbackrest --stanza=demo check
+    ```
+
+    This command:
+    - Confirms the pgBackRest configuration is valid
+    - Forces a WAL switch and verifies the WAL segment arrives in the archive
+    - Returns an error if any configuration is wrong
+
+    Expected output:
+    ```
+    INFO: check command begin 2.58.0: ...
+    INFO: check repo1 configuration (primary)
+    INFO: check repo1 archive for WAL (primary)
+    INFO: WAL segment ... successfully archived to '...'
+    INFO: check command end: completed successfully
+    ```
+  </Step>
+
+  <Step title="Take a full backup">
+    Run your first full backup:
+
+    ```bash
+    sudo -u postgres pgbackrest --stanza=demo --type=full backup
+    ```
+
+    Expected output:
+    ```
+    INFO: backup command begin 2.58.0: ...
+    INFO: execute non-exclusive backup start: backup begins after the requested immediate checkpoint completes
+    INFO: backup start archive = ..., lsn = ...
+    INFO: full backup size = ...
+    INFO: backup stop archive = ..., lsn = ...
+    INFO: new backup label = 20240115-140000F
+    INFO: backup command end: completed successfully
+    ```
+  </Step>
+
+  <Step title="Check backup status">
+    List all available backups with the `info` command:
+
+    ```bash
+    sudo -u postgres pgbackrest --stanza=demo info
+    ```
+
+    Example output:
+    ```
+    stanza: demo
+        status: ok
+        cipher: none
+
+        db (current)
+            wal archive min/max (17): 000000010000000000000001/000000010000000000000003
+
+            full backup: 20240115-140000F
+                timestamp start/stop: 2024-01-15 14:00:00+00 / 2024-01-15 14:00:45+00
+                wal start/stop: 000000010000000000000002 / 000000010000000000000003
+                database size: 24.1MB, database backup size: 24.1MB
+                repo1: backup size: 3.2MB
+    ```
+  </Step>
+
+  <Step title="Restore the backup">
+    To restore, stop PostgreSQL first, then run the restore command:
+
+    ```bash
+    # Stop PostgreSQL
+    sudo pg_ctlcluster 17 demo stop    # Debian/Ubuntu
+    # sudo systemctl stop postgresql-17  # RHEL/Rocky Linux
+
+    # Clear the data directory (or use --delta to restore only changed files)
+    sudo -u postgres find /var/lib/postgresql/17/demo -mindepth 1 -delete
+
+    # Restore
+    sudo -u postgres pgbackrest --stanza=demo restore
+
+    # Start PostgreSQL
+    sudo pg_ctlcluster 17 demo start   # Debian/Ubuntu
+    # sudo systemctl start postgresql-17 # RHEL/Rocky Linux
+    ```
+
+    <Tip>
+      Use `--delta` on the restore command to skip files that are already identical to the backup. This is much faster for large databases where only a small number of files have changed.
+    </Tip>
+  </Step>
+</Steps>
+
+## Schedule automated backups
+
+Add the following cron entries for the `postgres` user to automate backups:
+
+```bash
+# /etc/cron.d/pgbackrest
+# Full backup on Sunday at 1:00 AM
+0 1 * * 0 postgres pgbackrest --stanza=demo --type=full backup
+
+# Differential backup Mon-Sat at 1:00 AM
+0 1 * * 1-6 postgres pgbackrest --stanza=demo --type=diff backup
+```
+
+<Note>
+  pgBackRest automatically runs the `expire` command after each backup based on the `repo1-retention-full` setting. Backups older than the retention window are removed automatically.
+</Note>
 
 ## Next steps
 
-Now that you have your docs running, explore these key features:
-
 <CardGroup cols={2}>
-
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
-
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
-
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
-
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
-
+  <Card title="Backup options" icon="database" href="/guides/backup">
+    Learn about differential and incremental backups, block-level backups, and backup from standby.
+  </Card>
+  <Card title="Restore options" icon="rotate-left" href="/guides/restore">
+    Delta restore, point-in-time recovery, and selective database restore.
+  </Card>
+  <Card title="Cloud storage" icon="cloud" href="/guides/repositories">
+    Store backups in S3, Azure Blob Storage, or GCS for off-site redundancy.
+  </Card>
+  <Card title="Configuration reference" icon="sliders" href="/reference/configuration">
+    Full reference for all pgBackRest configuration options.
+  </Card>
 </CardGroup>
-
-<Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
-</Note>

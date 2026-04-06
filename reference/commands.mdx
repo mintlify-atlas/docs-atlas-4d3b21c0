@@ -1,0 +1,95 @@
+---
+title: "Commands"
+description: "Complete reference for all pgBackRest commands, including backup, restore, archive management, and stanza administration."
+---
+
+pgBackRest provides a suite of commands for PostgreSQL backup, restore, WAL archiving, and repository management. Every command accepts a common set of global options in addition to its own flags.
+
+## Global options
+
+These options apply to all commands.
+
+<ParamField query="--stanza" type="string">
+  Name of the stanza (database cluster) to operate on. Required for most commands. Define stanzas in `pgbackrest.conf` under a `[stanza-name]` section.
+</ParamField>
+
+<ParamField query="--config" type="string" default="/etc/pgbackrest/pgbackrest.conf">
+  Path to the pgBackRest configuration file.
+</ParamField>
+
+<ParamField query="--log-level-console" type="string" default="warn">
+  Verbosity of console output. Accepted values: `off`, `error`, `warn`, `info`, `detail`, `debug`, `trace`.
+</ParamField>
+
+<ParamField query="--log-level-file" type="string" default="info">
+  Verbosity of file log output. Accepted values: `off`, `error`, `warn`, `info`, `detail`, `debug`, `trace`.
+</ParamField>
+
+<ParamField query="--repo" type="integer">
+  Repository number to use when multiple repositories are configured (e.g. `--repo=1`).
+</ParamField>
+
+## Command reference
+
+<CardGroup cols={2}>
+  <Card title="backup" icon="database" href="/reference/backup-command">
+    Take a full, differential, or incremental backup of a PostgreSQL cluster to the configured repository.
+  </Card>
+  <Card title="restore" icon="rotate-ccw" href="/reference/restore-command">
+    Restore a PostgreSQL cluster from a backup set, with support for point-in-time recovery.
+  </Card>
+  <Card title="archive-push & archive-get" icon="archive" href="/reference/archive-commands">
+    Archive WAL segments to the repository (archive-push) and retrieve them during recovery (archive-get).
+  </Card>
+  <Card title="info" icon="info" href="/reference/info-command">
+    Display information about backups and WAL archives for one or all stanzas.
+  </Card>
+  <Card title="expire" icon="trash-2" href="/reference/expire-command">
+    Enforce retention policy by removing expired backups and WAL segments.
+  </Card>
+  <Card title="verify" icon="shield-check" href="/reference/verify-command">
+    Verify the integrity of backup files and WAL archive segments in the repository.
+  </Card>
+  <Card title="Stanza commands" icon="server" href="/reference/stanza-commands">
+    Create, upgrade, delete, and manage stanzas. Includes check, start, stop, and annotate.
+  </Card>
+</CardGroup>
+
+## All commands
+
+| Command | Description |
+|---|---|
+| `backup` | Take a full, differential, or incremental backup |
+| `restore` | Restore a cluster from a backup |
+| `archive-push` | Push a WAL segment to the repository |
+| `archive-get` | Retrieve a WAL segment from the repository |
+| `check` | Validate configuration and WAL archiving |
+| `expire` | Remove expired backups per retention policy |
+| `info` | Display backup and archive information |
+| `verify` | Verify repository backup and WAL integrity |
+| `stanza-create` | Initialize a stanza in the repository |
+| `stanza-delete` | Delete a stanza from the repository |
+| `stanza-upgrade` | Upgrade stanza metadata after a major PostgreSQL upgrade |
+| `start` | Enable pgBackRest operations (remove stop file) |
+| `stop` | Disable pgBackRest operations (create stop file) |
+| `annotate` | Add or modify annotations on an existing backup |
+| `manifest` | Output the manifest for a backup set |
+| `repo-ls` | List files and paths in the repository |
+| `repo-get` | Retrieve a file from the repository |
+| `repo-put` | Upload a file to the repository |
+| `repo-rm` | Remove a file or path from the repository |
+| `server` | Start the pgBackRest protocol server |
+| `server-ping` | Ping a running pgBackRest server |
+| `version` | Display the pgBackRest version |
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Success |
+| `25` | Backup in progress (returned by `archive-get` when backup lock is held) |
+| `1` | General error |
+
+<Note>
+  For configuration reference, including repository, database, and retention settings, see the [configuration reference](/reference/configuration).
+</Note>

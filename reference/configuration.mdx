@@ -1,0 +1,161 @@
+---
+title: "Configuration"
+description: "Reference for pgBackRest configuration file format, section types, option precedence, and environment variable support."
+---
+
+pgBackRest reads configuration from an INI-format file. The default location is `/etc/pgbackrest/pgbackrest.conf`. Additional configuration files are loaded from `/etc/pgbackrest/conf.d/` (files matching `*.conf` are appended in alphabetical order).
+
+<Note>
+  The config file path, include path, and log path are **command-line only** options. They cannot be set inside the config file itself.
+</Note>
+
+## Configuration file format
+
+The config file uses standard INI syntax: `key=value` pairs grouped under `[section]` headers. Blank lines and lines beginning with `#` are ignored.
+
+```ini
+# /etc/pgbackrest/pgbackrest.conf
+
+[global]
+repo1-path=/var/lib/pgbackrest
+repo1-retention-full=2
+log-level-console=info
+process-max=4
+
+[demo]
+pg1-path=/var/lib/postgresql/16/main
+
+[demo:backup]
+start-fast=y
+```
+
+## Section types
+
+pgBackRest supports four section types that control the scope of each option.
+
+| Section | Scope |
+|---|---|
+| `[global]` | Applies to all stanzas and all commands |
+| `[global:command]` | Applies to all stanzas for a specific command (e.g. `[global:backup]`) |
+| `[stanza-name]` | Applies to a specific stanza across all commands |
+| `[stanza-name:command]` | Applies to a specific stanza for a specific command |
+
+Replace `stanza-name` with the actual stanza name and `command` with any valid pgBackRest command name (e.g. `backup`, `archive-push`, `restore`).
+
+### Example: all section types
+
+```ini
+[global]
+# Applies everywhere
+compress-type=zst
+log-level-console=warn
+
+[global:archive-push]
+# Applies to archive-push in all stanzas
+compress-level=3
+
+[prod]
+# Applies to the "prod" stanza only
+pg1-path=/var/lib/postgresql/16/main
+repo1-retention-full=4
+
+[prod:backup]
+# Applies to backup in the "prod" stanza only
+start-fast=y
+```
+
+## Option precedence
+
+When an option is set in multiple places, the value with the highest precedence wins. From highest to lowest:
+
+1. **Command-line** — `--option=value` flags passed directly to pgBackRest
+2. **Stanza:command section** — `[stanza-name:command]`
+3. **Stanza section** — `[stanza-name]`
+4. **Global:command section** — `[global:command]`
+5. **Global section** — `[global]`
+6. **Default** — the compiled-in default value
+
+<Tip>
+  Use `[global]` for settings that apply everywhere and override them at the stanza or command level as needed. This minimizes repetition while allowing per-stanza tuning.
+</Tip>
+
+## Environment variables
+
+Every configuration option can be set via an environment variable. The variable name is constructed by uppercasing the option name, replacing `-` with `_`, and prepending `PGBACKREST_`.
+
+```bash
+export PGBACKREST_STANZA=demo
+export PGBACKREST_REPO1_PATH=/var/lib/pgbackrest
+export PGBACKREST_LOG_LEVEL_CONSOLE=info
+export PGBACKREST_PROCESS_MAX=4
+```
+
+Environment variables have the same precedence as the global config section — they are overridden by command-line arguments and section-specific config file settings.
+
+<Warning>
+  Boolean environment variables must be set to `y` or `n`. Any other value will produce an error.
+</Warning>
+
+## Include path behavior
+
+Files ending in `.conf` inside `/etc/pgbackrest/conf.d/` are automatically loaded and merged with the main config file. This is useful for splitting configuration across multiple files or deploying stanza-specific files via configuration management tools.
+
+The behavior of config loading depends on which options are specified:
+
+- **Neither `--config` nor `--config-include-path` set** — the default config file is loaded if it exists, and `*.conf` files in the default include path are appended if they exist.
+- **`--config` set** — only the specified file is loaded and it is required to exist.
+- **`--config-include-path` set** — `*.conf` files in the specified directory are loaded and the directory must exist. The default config file is still loaded if it exists.
+- **Both `--config` and `--config-include-path` set** — both are loaded and both are required to exist.
+- **`--config-path` set** — overrides the base path used for the default config file and include path defaults.
+
+## Initial configuration workflow
+
+<Steps>
+  <Step title="Create the configuration directory">
+    Create the directory where pgBackRest will look for its config file and include files.
+
+    ```bash
+    mkdir -p /etc/pgbackrest/conf.d
+    touch /etc/pgbackrest/pgbackrest.conf
+    chmod 640 /etc/pgbackrest/pgbackrest.conf
+    chown postgres:postgres /etc/pgbackrest/pgbackrest.conf
+    ```
+  </Step>
+
+  <Step title="Set global options">
+    Add repository and logging settings to the `[global]` section.
+
+    ```ini
+    [global]
+    repo1-path=/var/lib/pgbackrest
+    repo1-retention-full=2
+    log-level-console=info
+    log-level-file=detail
+    process-max=4
+    compress-type=zst
+    ```
+  </Step>
+
+  <Step title="Create a stanza">
+    Add a stanza section for each PostgreSQL cluster. The stanza name becomes part of log filenames and backup directory structure.
+
+    ```ini
+    [prod]
+    pg1-path=/var/lib/postgresql/16/main
+    ```
+  </Step>
+
+  <Step title="Initialize the stanza">
+    Run `stanza-create` to initialize the repository structure for the new stanza.
+
+    ```bash
+    pgbackrest --stanza=prod stanza-create
+    ```
+  </Step>
+</Steps>
+
+## Related reference pages
+
+- [General Options](/reference/config-general) — stanza, process-max, compress-type, and other global settings
+- [Repository Options](/reference/config-repository) — storage backends, encryption, and retention policies
+- [Logging Options](/reference/config-logging) — log levels, paths, and output control

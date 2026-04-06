@@ -1,0 +1,221 @@
+---
+title: "WAL Archiving"
+description: "Configure WAL archiving with pgBackRest, including synchronous and asynchronous archive-push and archive-get, WAL deduplication, retention, and archive verification."
+---
+
+WAL (Write-Ahead Log) archiving continuously copies WAL segments from the PostgreSQL `pg_wal` directory to the pgBackRest repository. The archive is required to make online backups consistent and is the foundation for Point-in-Time Recovery.
+
+## Configuring archive-push
+
+PostgreSQL calls the `archive_command` for each WAL segment it finishes writing. Set it to `pgbackrest archive-push`:
+
+```ini
+# postgresql.conf
+archive_mode = on
+archive_command = 'pgbackrest --stanza=demo archive-push %p'
+wal_level = replica
+```
+
+`%p` is substituted by PostgreSQL with the full path to the WAL segment. Restart PostgreSQL after making these changes.
+
+### pgBackRest configuration
+
+```ini
+# /etc/pgbackrest/pgbackrest.conf
+[global]
+repo1-path=/var/lib/pgbackrest
+repo1-retention-full=2
+
+[demo]
+pg1-path=/var/lib/postgresql/data
+```
+
+Verify that archiving is working:
+
+```bash
+pgbackrest --stanza=demo --log-level-console=info check
+```
+
+<Note>
+At least one WAL segment is created during every backup, even if no data changes are made to the cluster.
+</Note>
+
+### Compression for archive-push
+
+You can configure a lower compression level specifically for `archive-push` to improve archiving throughput without affecting backup compression:
+
+```ini
+[global:archive-push]
+compress-type=zst
+compress-level=3
+```
+
+## Configuring archive-get
+
+During recovery, PostgreSQL calls the `restore_command` to retrieve WAL segments from the archive. Set it to `pgbackrest archive-get`:
+
+```ini
+# postgresql.conf (or recovery.conf on PostgreSQL < 12)
+restore_command = 'pgbackrest --stanza=demo archive-get %f "%p"'
+```
+
+pgBackRest writes this setting automatically into `postgresql.auto.conf` when you run the `restore` command, so you typically do not need to set it manually.
+
+## WAL deduplication
+
+When the same WAL segment is pushed more than once (for example, after a primary failover where the old primary archives a segment that the new primary also archives), pgBackRest detects the duplicate. If the content is identical the push succeeds silently. If the content differs, pgBackRest logs an error — this indicates that two primaries are archiving to the same stanza, which must be corrected immediately.
+
+## Asynchronous archiving
+
+Asynchronous archiving batches multiple WAL segments into a single background process, dramatically increasing throughput. It is especially beneficial for busy clusters or high-latency object stores.
+
+### Setup
+
+Create a spool directory accessible by the `postgres` user:
+
+```bash
+sudo mkdir -p -m 750 /var/spool/pgbackrest
+sudo chown postgres:postgres /var/spool/pgbackrest
+```
+
+Enable asynchronous archiving and configure the spool path:
+
+```ini
+# /etc/pgbackrest/pgbackrest.conf
+[global]
+spool-path=/var/spool/pgbackrest
+archive-async=y
+
+[global:archive-push]
+process-max=2
+
+[global:archive-get]
+process-max=2
+```
+
+<Note>
+`process-max` is set in command-specific sections (`[global:archive-push]` and `[global:archive-get]`) so it does not affect the number of processes used during backup and restore.
+</Note>
+
+### Asynchronous archive-push
+
+When `archive-async=y` is set, the `archive_command` returns immediately after spawning a background process. The background process looks ahead in `pg_wal/archive_status` to find all WAL segments that are ready to archive and transfers them in parallel.
+
+The spool directory holds small status files (`.ok` and `.error`) that track which segments have been processed. These files are typically zero-length and consume only a few MB at most. They can be safely deleted — they will be recreated on the next archiving operation.
+
+Monitor asynchronous push activity:
+
+```bash
+tail -f /var/log/pgbackrest/demo-archive-push-async.log
+```
+
+<Tip>
+If the archive queue grows faster than pgBackRest can drain it, set `archive-push-queue-max` to drop WAL segments once the queue exceeds a threshold. pgBackRest logs a warning for each dropped segment.
+</Tip>
+
+### Asynchronous archive-get
+
+The asynchronous `archive-get` command maintains a local prefetch queue in the spool directory. When PostgreSQL requests a WAL segment, pgBackRest checks the queue first. If the segment is present it is moved to the destination immediately. If not, a background process fetches it from the repository along with enough consecutive WAL segments to fill the queue.
+
+Whenever the queue drops below half the `archive-get-queue-max` size, pgBackRest fetches more segments to keep it topped up. This pipelining hides repository latency.
+
+Monitor asynchronous get activity:
+
+```bash
+tail -f /var/log/pgbackrest/demo-archive-get-async.log
+```
+
+The queue maximum is configured with `archive-get-queue-max` (default 128 MiB):
+
+```ini
+[global:archive-get]
+archive-get-queue-max=256MiB
+process-max=4
+```
+
+### Async timing and timeouts
+
+If a WAL segment is not archived within `archive-timeout` seconds (default 60), the archive command returns an error and PostgreSQL logs a warning. Increase this value for slow repositories:
+
+```ini
+[global]
+archive-timeout=300
+```
+
+## Full configuration example
+
+```ini
+# /etc/pgbackrest/pgbackrest.conf
+[global]
+repo1-path=/var/lib/pgbackrest
+repo1-retention-full=2
+repo1-bundle=y
+compress-type=zst
+spool-path=/var/spool/pgbackrest
+archive-async=y
+process-max=4
+
+[global:archive-push]
+compress-level=3
+process-max=2
+
+[global:archive-get]
+process-max=2
+
+[demo]
+pg1-path=/var/lib/postgresql/data
+```
+
+```ini
+# postgresql.conf
+wal_level = replica
+archive_mode = on
+archive_command = 'pgbackrest --stanza=demo archive-push %p'
+restore_command = 'pgbackrest --stanza=demo archive-get %f "%p"'
+```
+
+## Archive expiration
+
+pgBackRest expires archive automatically when backups are expired. WAL segments required to make any retained backup consistent are never removed. Segments generated before the oldest retained backup are expired because they cannot be used for recovery.
+
+Expiration is triggered by the `expire` command (also runs automatically after `backup`):
+
+```bash
+pgbackrest --stanza=demo expire
+```
+
+To expire WAL more aggressively (independent of backup retention), set `repo1-retention-archive-type` and `repo1-retention-archive`:
+
+```ini
+[global]
+repo1-retention-full=2
+repo1-retention-archive-type=diff
+repo1-retention-archive=1
+```
+
+With this configuration, WAL is retained for the most recent differential backup only. WAL generated between earlier differentials is expired. PITR is only possible back to the most recent differential backup.
+
+<Warning>
+Aggressively expiring archive reduces the PITR window. Only WAL retained in the repository can be used for recovery. Use the `--dry-run` flag to preview what will be expired before running the command for real:
+
+```bash
+pgbackrest --stanza=demo --dry-run expire
+```
+</Warning>
+
+## Verifying archive integrity
+
+The `verify` command checks that WAL segments stored in the repository are consistent and that all WAL required to make retained backups recoverable is present:
+
+```bash
+pgbackrest --stanza=demo verify
+```
+
+This command:
+- Confirms that archive info and backup info files are consistent.
+- Verifies that each WAL segment needed to restore each retained backup is present in the repository.
+- Reports any gaps or corrupted segments.
+
+<Tip>
+Run `verify` periodically (for example, weekly) as part of your backup health check process to catch archive gaps before you need them for recovery.
+</Tip>

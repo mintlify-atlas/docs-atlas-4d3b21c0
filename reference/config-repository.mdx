@@ -1,0 +1,434 @@
+---
+title: "Repository Options"
+description: "Reference for pgBackRest repository configuration options including storage backends, encryption, retention policies, and cloud provider settings."
+---
+
+Repository options configure where and how pgBackRest stores backups and WAL archives. Options are indexed (`repo1-*` through `repo4-*`) allowing up to four simultaneous repositories, each with independent storage, encryption, and retention settings.
+
+See [Configuration](/reference/configuration) for an overview of the configuration file format and option precedence rules.
+
+## Core repository options
+
+<ParamField body="repo1-path" type="string" default="/var/lib/pgbackrest">
+  Path within the repository where backups and WAL archives are stored. For POSIX repositories this is a local filesystem path; for cloud backends it is a path prefix within the bucket or container.
+
+  ```ini
+  [global]
+  repo1-path=/var/lib/pgbackrest
+  ```
+
+  For S3:
+  ```ini
+  [global]
+  repo1-type=s3
+  repo1-path=/pgbackrest
+  repo1-s3-bucket=my-backup-bucket
+  ```
+</ParamField>
+
+<ParamField body="repo1-type" type="string" default="posix">
+  Storage backend for the repository. Accepted values:
+
+  | Value | Backend | Notes |
+  |---|---|---|
+  | `posix` | Local filesystem | Default; also works for NFS mounts |
+  | `cifs` | CIFS/SMB filesystem | Like `posix` but disables locks that are unreliable on CIFS |
+  | `s3` | Amazon S3 (or compatible) | Requires `repo1-s3-*` options |
+  | `azure` | Azure Blob Storage | Requires `repo1-azure-*` options |
+  | `gcs` | Google Cloud Storage | Requires `repo1-gcs-*` options |
+  | `sftp` | SFTP | Requires `repo1-sftp-*` options; needs libssh2 |
+
+  ```ini
+  [global]
+  repo1-type=s3
+  ```
+</ParamField>
+
+## Encryption
+
+<ParamField body="repo1-cipher-type" type="string" default="none">
+  Encryption algorithm for repository data at rest. Accepted values:
+
+  | Value | Description |
+  |---|---|
+  | `none` | No encryption (default) |
+  | `aes-256-cbc` | AES-256 in CBC mode |
+
+  When encryption is enabled, `repo1-cipher-pass` is required.
+
+  ```ini
+  [global]
+  repo1-cipher-type=aes-256-cbc
+  repo1-cipher-pass=your-strong-passphrase-here
+  ```
+
+  <Warning>
+    The cipher passphrase cannot be changed after the repository has been initialized. Store the passphrase securely — losing it means losing access to all encrypted backups.
+  </Warning>
+</ParamField>
+
+<ParamField body="repo1-cipher-pass" type="string">
+  Passphrase used to encrypt and decrypt repository data. Required when `repo1-cipher-type=aes-256-cbc`. Marked as a secure option — the value is redacted from logs.
+
+  ```ini
+  [global]
+  repo1-cipher-type=aes-256-cbc
+  repo1-cipher-pass=Xk9#mP2vLq8@nRtY5wZs
+  ```
+
+  <Tip>
+    Use an environment variable to avoid storing the passphrase in the config file: `export PGBACKREST_REPO1_CIPHER_PASS=your-passphrase`.
+  </Tip>
+</ParamField>
+
+## Retention policies
+
+Retention options control how long backups and WAL archives are kept. pgBackRest automatically expires old backups after each successful backup.
+
+<ParamField body="repo1-retention-full" type="integer">
+  Number of full backups to retain (or number of days, depending on `repo1-retention-full-type`). When this number is exceeded, older full backups and their associated differential/incremental backups and WAL archives are expired.
+
+  Valid range: 1–9999999. No default — if not set, full backups are never expired.
+
+  ```ini
+  [global]
+  repo1-retention-full=2
+  ```
+
+  <Warning>
+    If `repo1-retention-full` is not set, full backups accumulate indefinitely. Always configure this option to prevent unbounded storage growth.
+  </Warning>
+</ParamField>
+
+<ParamField body="repo1-retention-full-type" type="string" default="count">
+  Controls how `repo1-retention-full` is interpreted. Accepted values:
+
+  | Value | Description |
+  |---|---|
+  | `count` | Retain the specified number of full backups |
+  | `time` | Retain full backups newer than the specified number of days |
+
+  When set to `time`, a new backup must complete successfully before expiration occurs. At least one full backup that is older than the retention period must exist before any full backup is expired.
+
+  ```ini
+  [global]
+  repo1-retention-full-type=time
+  repo1-retention-full=30
+  ```
+</ParamField>
+
+<ParamField body="repo1-retention-diff" type="integer">
+  Number of differential backups to retain. Differentials depend only on the most recent full backup. Setting this creates a rolling set of differentials useful for point-in-time recovery.
+
+  Valid range: 1–9999999. No default — if not set, all differentials are retained until their parent full backup expires.
+
+  ```ini
+  [global]
+  repo1-retention-diff=7
+  ```
+</ParamField>
+
+<ParamField body="repo1-retention-archive-type" type="string" default="full">
+  Backup type used to determine WAL archive retention. Accepted values:
+
+  | Value | Description |
+  |---|---|
+  | `full` | Retain WAL needed for consistency of full backups |
+  | `diff` | Retain WAL needed for consistency of differential backups |
+  | `incr` | Retain WAL needed for consistency of all backups including incremental |
+
+  ```ini
+  [global]
+  repo1-retention-archive-type=full
+  ```
+</ParamField>
+
+<ParamField body="repo1-retention-archive" type="integer">
+  Number of backup sets (of type `repo1-retention-archive-type`) whose WAL is retained. WAL that falls outside this range and is not needed for any backup's consistency is expired.
+
+  Valid range: 1–9999999. No default.
+
+  ```ini
+  [global]
+  repo1-retention-archive=4
+  repo1-retention-archive-type=full
+  ```
+</ParamField>
+
+## File bundling and block incremental
+
+<ParamField body="repo1-bundle" type="boolean" default="n">
+  Combine small files into bundles during backup. Reduces the number of objects stored in the repository, improving performance for both backup and restore — especially on object stores like S3 where per-object overhead is significant.
+
+  ```ini
+  [global]
+  repo1-bundle=y
+  ```
+
+  <Note>
+    File bundles cannot be resumed if interrupted. File bundling must be enabled before `repo1-block` can be used.
+  </Note>
+</ParamField>
+
+<ParamField body="repo1-block" type="boolean" default="n">
+  Enable block-level incremental backup. During differential and incremental backups, only the changed blocks within files are stored rather than the entire file. This reduces storage consumption and speeds up backups. Requires `repo1-bundle=y`.
+
+  ```ini
+  [global]
+  repo1-bundle=y
+  repo1-block=y
+  ```
+
+  <Tip>
+    Block incremental backup works best when enabled for all backup types (full, differential, and incremental). It provides the greatest benefit for large files that change incrementally, such as PostgreSQL relation files.
+  </Tip>
+</ParamField>
+
+## Amazon S3 options
+
+Required when `repo1-type=s3`.
+
+<ParamField body="repo1-s3-bucket" type="string">
+  S3 bucket name where backups are stored.
+
+  ```ini
+  [global]
+  repo1-type=s3
+  repo1-s3-bucket=my-pgbackrest-bucket
+  ```
+</ParamField>
+
+<ParamField body="repo1-s3-endpoint" type="string">
+  S3 endpoint hostname. For AWS, this follows the pattern `s3.<region>.amazonaws.com`. Required for S3-compatible storage that uses a non-AWS endpoint.
+
+  ```ini
+  [global]
+  repo1-s3-endpoint=s3.us-east-1.amazonaws.com
+  ```
+</ParamField>
+
+<ParamField body="repo1-s3-region" type="string">
+  AWS region where the bucket is located.
+
+  ```ini
+  [global]
+  repo1-s3-region=us-east-1
+  ```
+</ParamField>
+
+<ParamField body="repo1-s3-key" type="string">
+  AWS access key ID. Not required when `repo1-s3-key-type=auto` (IAM instance profile) or `repo1-s3-key-type=web-id`.
+
+  ```ini
+  [global]
+  repo1-s3-key=AKIAIOSFODNN7EXAMPLE
+  ```
+</ParamField>
+
+<ParamField body="repo1-s3-key-secret" type="string">
+  AWS secret access key corresponding to `repo1-s3-key`. Marked as secure — redacted from logs.
+
+  ```ini
+  [global]
+  repo1-s3-key-secret=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
+  ```
+</ParamField>
+
+<ParamField body="repo1-s3-key-type" type="string" default="shared">
+  AWS credential type. Accepted values:
+
+  | Value | Description |
+  |---|---|
+  | `shared` | Static credentials from `repo1-s3-key` and `repo1-s3-key-secret` |
+  | `auto` | Automatic credentials from IAM instance profile or ECS task role |
+  | `web-id` | Web identity token (for IRSA / EKS pod identity) |
+  | `pod-id` | EKS pod identity |
+
+  ```ini
+  [global]
+  repo1-s3-key-type=auto
+  ```
+
+  <Tip>
+    Use `repo1-s3-key-type=auto` when pgBackRest runs on an EC2 instance with an attached IAM role. This avoids storing credentials in the config file.
+  </Tip>
+</ParamField>
+
+<ParamField body="repo1-s3-uri-style" type="string" default="host">
+  URI style for S3 requests. Accepted values:
+
+  | Value | URL format | Notes |
+  |---|---|---|
+  | `host` | `bucket.endpoint` (virtual-hosted) | Default; required for AWS |
+  | `path` | `endpoint/bucket` | Required for some S3-compatible services |
+
+  ```ini
+  [global]
+  repo1-s3-uri-style=path
+  ```
+</ParamField>
+
+<ParamField body="repo1-storage-verify-tls" type="boolean" default="y">
+  Verify the TLS certificate presented by the storage endpoint. Applies to S3, Azure, GCS, and SFTP backends. Disable only in development or testing environments with self-signed certificates.
+
+  ```ini
+  [global]
+  # Only for testing with self-signed certs
+  repo1-storage-verify-tls=n
+  ```
+
+  <Warning>
+    Never disable TLS verification in production. Disabling it exposes credentials and backup data to interception.
+  </Warning>
+</ParamField>
+
+<ParamField body="repo1-s3-kms-key-id" type="string">
+  KMS key ID for server-side encryption of S3 objects (SSE-KMS). When set, S3 encrypts objects using the specified customer-managed KMS key instead of the default S3 managed key.
+
+  ```ini
+  [global]
+  repo1-s3-kms-key-id=arn:aws:kms:us-east-1:123456789012:key/mrk-1234abcd
+  ```
+</ParamField>
+
+<ParamField body="repo1-s3-role" type="string">
+  IAM role ARN to assume when `repo1-s3-key-type=auto` or `repo1-s3-key-type=web-id`. Useful for cross-account access or when you need to assume a specific role rather than the instance's default role.
+</ParamField>
+
+<ParamField body="repo1-s3-requester-pays" type="boolean" default="n">
+  When enabled, the requester (pgBackRest) pays the data transfer and request costs for S3 requester-pays buckets. Only needed when accessing buckets owned by another AWS account with requester-pays enabled.
+</ParamField>
+
+## Azure Blob Storage options
+
+Required when `repo1-type=azure`.
+
+<ParamField body="repo1-azure-account" type="string">
+  Azure storage account name.
+
+  ```ini
+  [global]
+  repo1-type=azure
+  repo1-azure-account=mybackupaccount
+  ```
+</ParamField>
+
+<ParamField body="repo1-azure-container" type="string">
+  Azure Blob Storage container name.
+
+  ```ini
+  [global]
+  repo1-azure-container=pgbackrest-container
+  ```
+</ParamField>
+
+<ParamField body="repo1-azure-key" type="string">
+  Azure storage account key or shared access signature (SAS) token. Marked as secure.
+</ParamField>
+
+<ParamField body="repo1-azure-key-type" type="string" default="shared">
+  Azure key type. Accepted values:
+
+  | Value | Description |
+  |---|---|
+  | `shared` | Storage account shared key |
+  | `sas` | Shared access signature token |
+  | `auto` | Managed identity (no key required) |
+
+  ```ini
+  [global]
+  repo1-azure-key-type=auto
+  ```
+</ParamField>
+
+## Google Cloud Storage options
+
+Required when `repo1-type=gcs`.
+
+<ParamField body="repo1-gcs-bucket" type="string">
+  GCS bucket name.
+
+  ```ini
+  [global]
+  repo1-type=gcs
+  repo1-gcs-bucket=my-pgbackrest-bucket
+  ```
+</ParamField>
+
+<ParamField body="repo1-gcs-key-type" type="string" default="service">
+  GCS authentication type. Accepted values:
+
+  | Value | Description |
+  |---|---|
+  | `service` | Service account key file (JSON) |
+  | `token` | OAuth2 access token |
+  | `auto` | Application Default Credentials (e.g. GCE metadata server) |
+
+  ```ini
+  [global]
+  repo1-gcs-key-type=auto
+  ```
+
+  <Tip>
+    Use `repo1-gcs-key-type=auto` when pgBackRest runs on a GCE instance with a service account assigned. No key file is required.
+  </Tip>
+</ParamField>
+
+<ParamField body="repo1-gcs-key" type="string">
+  Path to the GCS service account key file (JSON format). Required when `repo1-gcs-key-type=service`.
+
+  ```ini
+  [global]
+  repo1-gcs-key=/etc/pgbackrest/gcs-key.json
+  ```
+</ParamField>
+
+<ParamField body="repo1-gcs-user-project" type="string">
+  GCP project ID billed for requests to requester-pays buckets. Only needed when accessing a bucket with requester-pays enabled that is owned by a different GCP project.
+</ParamField>
+
+## Azure URI style
+
+<ParamField body="repo1-azure-uri-style" type="string" default="host">
+  URI style for Azure Blob Storage requests. Accepted values:
+
+  | Value | URL format | Notes |
+  |---|---|---|
+  | `host` | `https://<account>.blob.core.windows.net/<container>/` | Default; used for production Azure |
+  | `path` | `https://<host>/<account>/<container>/` | Required for Azurite and other emulators |
+
+  ```ini
+  [global]
+  repo1-azure-uri-style=path
+  ```
+</ParamField>
+
+## Multiple repositories
+
+pgBackRest supports up to four simultaneous repositories by repeating the `repo*` options with indexes 1–4. Each repository is fully independent and can use a different backend, encryption, and retention policy.
+
+```ini
+[global]
+# Local repository for fast restores
+repo1-path=/var/lib/pgbackrest
+repo1-retention-full=2
+
+# S3 repository for offsite durability
+repo2-type=s3
+repo2-path=/pgbackrest
+repo2-s3-bucket=my-backup-bucket
+repo2-s3-endpoint=s3.us-east-1.amazonaws.com
+repo2-s3-region=us-east-1
+repo2-s3-key-type=auto
+repo2-cipher-type=aes-256-cbc
+repo2-cipher-pass=your-strong-passphrase
+repo2-retention-full=4
+```
+
+<Note>
+  The `archive-push` command always pushes WAL to all configured repositories simultaneously. If one repository is unreachable, WAL continues flowing to the others. For this to work effectively, `archive-async=y` should be enabled.
+</Note>
+
+<Note>
+  The `--repo` option is not required when only `repo1` is configured. However, it is required when a single repo is configured as a non-1 index (e.g. `repo2`) to prevent accidental breakage if a new repository is added later.
+</Note>

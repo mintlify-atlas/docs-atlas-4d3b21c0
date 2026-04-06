@@ -1,0 +1,119 @@
+---
+title: "verify"
+description: "Verify the integrity of backup files and WAL archive segments stored in the repository by checking checksums."
+---
+
+The `verify` command reads every backup file and WAL segment in the repository and validates their checksums. It detects silent data corruption, truncated files, and missing segments that would cause a restore or recovery to fail.
+
+Verify does not require PostgreSQL to be running. It operates entirely on the repository.
+
+## Synopsis
+
+```bash
+pgbackrest [options] --stanza=<stanza> verify
+```
+
+## What verify checks
+
+<AccordionGroup>
+  <Accordion title="Info files">
+    pgBackRest stores `backup.info` and `archive.info` files in each stanza directory. Verify reads both the primary and copy of each info file, compares their checksums, and confirms they are consistent with each other.
+  </Accordion>
+
+  <Accordion title="Backup manifests">
+    Each backup directory contains a `backup.manifest` file that records the expected checksum, size, and mode of every file in the backup. Verify reads the manifest and checks that each referenced file exists and matches its recorded checksum.
+  </Accordion>
+
+  <Accordion title="WAL archive segments">
+    Verify reads every WAL segment present in the archive for each database generation and validates its checksum. It also reports gaps in the WAL sequence — missing segments that would break point-in-time recovery.
+  </Accordion>
+</AccordionGroup>
+
+## Options
+
+<ParamField query="--verbose" type="boolean" default="false">
+  Output results for every stanza, including those with no errors. Without this flag, only stanzas with errors are reported.
+</ParamField>
+
+<ParamField query="--process-max" type="integer" default="1">
+  Number of parallel processes used to verify files. Increasing this value reduces verification time for large repositories at the cost of higher I/O.
+</ParamField>
+
+<ParamField query="--output" type="string" default="none">
+  Output format for verification results. Accepted values:
+  - `none` — No output on success (default). Exit code indicates pass/fail.
+  - `text` — Human-readable text output listing verification results.
+</ParamField>
+
+## Examples
+
+Verify all backups and WAL archives for a stanza:
+
+```bash
+pgbackrest --stanza=main verify
+```
+
+Verbose output showing all stanzas (not just those with errors):
+
+```bash
+pgbackrest --stanza=main --verbose verify
+```
+
+Use parallel processes for faster verification of a large repository:
+
+```bash
+pgbackrest --stanza=main --process-max=4 verify
+```
+
+## Output
+
+When no errors are found and `--verbose` is not set, `verify` produces no output and exits with code `0`.
+
+With `--verbose`, output resembles:
+
+```text
+stanza: main
+status: ok
+    backup: 20240115-090000F
+        status: ok
+    backup: 20240115-090000F_20240115-120000I
+        status: ok
+    archive: 17-1
+        status: ok
+        wal start/stop: 000000010000000000000001 / 000000010000000000000009
+```
+
+When errors are found:
+
+```text
+stanza: main
+status: error
+    backup: 20240115-090000F
+        status: error
+        invalid files:
+            pg_data/base/16384/1259 (checksum invalid)
+    archive: 17-1
+        status: error
+        invalid files:
+            000000010000000000000005 (missing)
+```
+
+## Scheduling verify
+
+Run `verify` periodically to detect repository corruption early. A weekly or monthly schedule is typical for large repositories:
+
+```bash
+# Run verify every Sunday at 02:00
+0 2 * * 0   pgbackrest --stanza=main verify
+```
+
+<Warning>
+  `verify` does not repair corrupt files. If corruption is found, restore from an alternate repository (if configured) or take a new backup immediately. Files in the repository should never be modified manually.
+</Warning>
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | All files verified successfully |
+| `1` | One or more files failed verification |

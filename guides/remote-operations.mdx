@@ -1,0 +1,287 @@
+---
+title: "Remote Operations"
+description: "Configure pgBackRest to operate across hosts using SSH or TLS, including dedicated repository host setup and connectivity testing."
+---
+
+pgBackRest supports remote operations that allow the PostgreSQL host and the backup repository to reside on separate machines. This is the recommended architecture for production environments because it isolates backup storage from the database host — a failure on the database host does not affect the repository.
+
+There are two remote transport protocols:
+
+- **SSH** — uses passwordless SSH between hosts; simpler to set up, relies on OpenSSH.
+- **TLS** — uses the `pgbackrest server` daemon with mutual certificate authentication; no SSH daemon required, better suited for automated environments with strict security controls.
+
+---
+
+## Dedicated Repository Host
+
+A dedicated repository host stores all backups and WAL archives independently of the PostgreSQL host. pgBackRest connects from the repository host to the PostgreSQL host (to read data during backup) and from the PostgreSQL host to the repository host (to write WAL archives).
+
+**Key configuration principles:**
+
+- On the **PostgreSQL host**: set `pg1-path` to the local data directory; set `repo1-host` to point to the repository host.
+- On the **repository host**: set `repo1-path` to the local repository directory; set `pg1-host` to point to the PostgreSQL host and `pg1-path` to the PostgreSQL data directory.
+- The pgBackRest version must be **identical** on all hosts.
+
+The `pgbackrest` user (or `pgbackrest` group) owns the repository. The `postgres` user connects to it through the configured transport. Using a dedicated user (`pgbackrest`) rather than `postgres` for the repository reduces privilege exposure.
+
+---
+
+## SSH Configuration
+
+SSH transport uses passwordless RSA key pairs. The repository host connects to the PostgreSQL host as `postgres`, and the PostgreSQL host connects to the repository host as `pgbackrest`.
+
+<Tabs>
+  <Tab title="Repository host config">
+    ```ini
+    # /etc/pgbackrest/pgbackrest.conf on the repository host
+
+    [my-cluster]
+    pg1-path=/var/lib/postgresql/17/main
+    pg1-host=pg.example.com
+
+    [global]
+    repo1-path=/var/lib/pgbackrest
+    repo1-retention-full=2
+    start-fast=y
+    log-level-file=detail
+    ```
+  </Tab>
+  <Tab title="PostgreSQL host config">
+    ```ini
+    # /etc/pgbackrest/pgbackrest.conf on the PostgreSQL host
+
+    [my-cluster]
+    pg1-path=/var/lib/postgresql/17/main
+
+    [global]
+    repo1-host=repo.example.com
+    log-level-file=detail
+    ```
+  </Tab>
+</Tabs>
+
+### SSH key setup
+
+<Steps>
+  <Step title="Generate a key pair on the repository host">
+    Run as the `pgbackrest` user:
+
+    ```bash
+    mkdir -m 750 ~/.ssh
+    ssh-keygen -f ~/.ssh/id_rsa -t rsa -b 4096 -N ""
+    ```
+  </Step>
+
+  <Step title="Copy the repository host public key to the PostgreSQL host">
+    ```bash
+    # On the repository host, as pgbackrest user
+    ssh-copy-id -i ~/.ssh/id_rsa.pub postgres@pg.example.com
+    ```
+
+    Alternatively, append the public key to `~postgres/.ssh/authorized_keys` on the PostgreSQL host manually.
+  </Step>
+
+  <Step title="Generate a key pair on the PostgreSQL host">
+    Run as the `postgres` user:
+
+    ```bash
+    mkdir -m 750 ~/.ssh
+    ssh-keygen -f ~/.ssh/id_rsa -t rsa -b 4096 -N ""
+    ```
+  </Step>
+
+  <Step title="Copy the PostgreSQL host public key to the repository host">
+    ```bash
+    # On the PostgreSQL host, as postgres user
+    ssh-copy-id -i ~/.ssh/id_rsa.pub pgbackrest@repo.example.com
+    ```
+  </Step>
+
+  <Step title="Test bidirectional connectivity">
+    ```bash
+    # From the repository host
+    ssh postgres@pg.example.com pgbackrest version
+
+    # From the PostgreSQL host
+    ssh pgbackrest@repo.example.com pgbackrest version
+    ```
+  </Step>
+</Steps>
+
+<Note>
+  For enhanced security, restrict SSH access so the authorized key can only invoke `pgbackrest`. Add `command="pgbackrest server-start"` (or similar) to the `authorized_keys` entry on each host.
+</Note>
+
+### SSH options
+
+| Option | Description |
+|--------|-------------|
+| `pg1-host` | Hostname or IP of the PostgreSQL host (set on the repository host) |
+| `pg1-host-user` | SSH user on the PostgreSQL host (default: `postgres`) |
+| `repo1-host` | Hostname or IP of the repository host (set on the PostgreSQL host) |
+| `repo1-host-user` | SSH user on the repository host (default: `pgbackrest`) |
+| `cmd-ssh` | Path to the SSH client binary (default: `ssh`). Useful when using a non-standard SSH installation. |
+
+<Note>
+  The SSH private key path is configured through your OS SSH configuration (e.g. `~/.ssh/id_rsa` or `~/.ssh/config`), not through pgBackRest options. pgBackRest uses the SSH binary directly and inherits the system SSH configuration.
+</Note>
+
+---
+
+## TLS Server Mode
+
+The TLS server (`pgbackrest server`) provides an alternative to SSH that uses mutual TLS certificate authentication. Each host runs a `pgbackrest server` daemon that listens on a configurable port (default: `8432`). Connections are authenticated by verifying client certificates against a shared CA.
+
+**Advantages over SSH:**
+- No dependency on an SSH daemon or key management.
+- Certificate-based authentication is more auditable and easier to rotate.
+- A single server process handles all incoming connections rather than forking one SSH session per operation.
+- The server reloads its configuration on `SIGHUP` without downtime.
+
+### Certificate generation
+
+pgBackRest expects TLS certificates in the same format as PostgreSQL. Generate a CA and per-host certificates using OpenSSL:
+
+```bash
+# Generate CA key and certificate
+openssl req -new -x509 -days 3650 -nodes \
+  -out /etc/pgbackrest/cert/ca.crt \
+  -keyout /etc/pgbackrest/cert/ca.key \
+  -subj "/CN=pgbackrest-ca"
+
+# Generate server key and certificate signing request
+openssl req -new -nodes \
+  -out /etc/pgbackrest/cert/server.csr \
+  -keyout /etc/pgbackrest/cert/server.key \
+  -subj "/CN=repo.example.com"
+
+# Sign the server certificate with the CA
+openssl x509 -req -days 3650 \
+  -in /etc/pgbackrest/cert/server.csr \
+  -CA /etc/pgbackrest/cert/ca.crt \
+  -CAkey /etc/pgbackrest/cert/ca.key \
+  -CAcreateserial \
+  -out /etc/pgbackrest/cert/server.crt
+```
+
+Repeat for the client certificate (used by the PostgreSQL host when connecting to the repository host), substituting the CN for the client hostname.
+
+### TLS configuration
+
+<Tabs>
+  <Tab title="Repository host config">
+    ```ini
+    # /etc/pgbackrest/pgbackrest.conf on the repository host
+
+    [my-cluster]
+    pg1-path=/var/lib/postgresql/17/main
+    pg1-host=pg.example.com
+    pg1-host-type=tls
+    pg1-host-ca-file=/etc/pgbackrest/cert/ca.crt
+    pg1-host-cert-file=/etc/pgbackrest/cert/client.crt
+    pg1-host-key-file=/etc/pgbackrest/cert/client.key
+
+    [global]
+    repo1-path=/var/lib/pgbackrest
+    repo1-retention-full=2
+    start-fast=y
+
+    # TLS server settings (the repository host's server daemon)
+    tls-server-address=*
+    tls-server-ca-file=/etc/pgbackrest/cert/ca.crt
+    tls-server-cert-file=/etc/pgbackrest/cert/server.crt
+    tls-server-key-file=/etc/pgbackrest/cert/server.key
+    # Allow the pg host's client certificate to connect to any stanza
+    tls-server-auth=pgbackrest-client=*
+    ```
+  </Tab>
+  <Tab title="PostgreSQL host config">
+    ```ini
+    # /etc/pgbackrest/pgbackrest.conf on the PostgreSQL host
+
+    [my-cluster]
+    pg1-path=/var/lib/postgresql/17/main
+
+    [global]
+    repo1-host=repo.example.com
+    repo1-host-type=tls
+    repo1-host-ca-file=/etc/pgbackrest/cert/ca.crt
+    repo1-host-cert-file=/etc/pgbackrest/cert/client.crt
+    repo1-host-key-file=/etc/pgbackrest/cert/client.key
+
+    # TLS server settings (the PostgreSQL host's server daemon)
+    tls-server-address=*
+    tls-server-ca-file=/etc/pgbackrest/cert/ca.crt
+    tls-server-cert-file=/etc/pgbackrest/cert/server.crt
+    tls-server-key-file=/etc/pgbackrest/cert/server.key
+    # Allow the repo host's client certificate to connect to this stanza
+    tls-server-auth=pgbackrest-client=my-cluster
+    ```
+  </Tab>
+</Tabs>
+
+### Starting the TLS server
+
+The `pgbackrest server` command runs as a long-lived daemon. It accepts connections, forks a child process for each one, and the child handles the remote protocol session.
+
+```bash
+# Start the server (typically managed by systemd)
+pgbackrest server
+```
+
+The server responds to `SIGHUP` by reloading its configuration and reinitializing the TLS listener — no restart required for certificate rotation or option changes.
+
+A systemd unit file for the server daemon is typically installed with the pgBackRest package. Enable and start it on every host that participates in remote operations:
+
+```bash
+systemctl enable pgbackrest
+systemctl start pgbackrest
+```
+
+### TLS server options
+
+| Option | Description |
+|--------|-------------|
+| `tls-server-address` | Address to listen on (`*` for all interfaces) |
+| `tls-server-port` | Port to listen on (default: `8432`) |
+| `tls-server-ca-file` | CA certificate file for verifying client certificates |
+| `tls-server-cert-file` | Server certificate file |
+| `tls-server-key-file` | Server private key file |
+| `tls-server-auth` | `<cn>=<stanza-pattern>` pairs controlling which clients can connect to which stanzas |
+
+---
+
+## Testing Connectivity with server-ping
+
+The `server-ping` command verifies that a remote `pgbackrest server` daemon is reachable and responding. It opens a TLS connection without performing full certificate verification, making it useful for basic connectivity checks.
+
+```bash
+# Ping the repository host's server
+pgbackrest server-ping repo.example.com
+
+# Ping using the default tls-server-address from config
+pgbackrest server-ping
+```
+
+`server-ping` succeeds silently and exits `0` if the server is reachable, or returns an error if the connection fails. Use it after setting up a new server or during troubleshooting.
+
+---
+
+## Security Considerations
+
+<CardGroup cols={2}>
+  <Card title="Least-privilege users" icon="user-shield">
+    Use a dedicated `pgbackrest` OS user to own the repository. Do not use `postgres` to own the repository — this prevents the database process from directly modifying backup data.
+  </Card>
+  <Card title="SSH command restriction" icon="terminal">
+    Restrict SSH authorized keys with `command=` to limit what can be executed over the connection. This contains the blast radius if a key is compromised.
+  </Card>
+  <Card title="Certificate rotation" icon="arrows-rotate">
+    TLS certificates can be rotated by updating the files and sending `SIGHUP` to the server process. No downtime is required.
+  </Card>
+  <Card title="Network access control" icon="network-wired">
+    Use `tls-server-address` to bind the server to a specific interface, and use firewall rules to restrict access to the pgBackRest port (`8432` by default) to known hosts only.
+  </Card>
+</CardGroup>
+
+The `tls-server-auth` option provides stanza-level access control: a client certificate's CN is matched against a pattern to determine which stanzas it may access. Use `=*` for a repository host that serves all stanzas, or `=<stanza-name>` to restrict a client to a single stanza.

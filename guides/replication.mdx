@@ -1,0 +1,203 @@
+---
+title: "Replication & standby"
+description: "Configure pgBackRest for streaming replication standbys and perform backups directly from a standby host to reduce load on the primary."
+---
+
+Replication allows multiple copies of a PostgreSQL cluster (called standbys) to be created from a single primary. Standbys are useful for balancing reads and for providing redundancy if the primary host fails.
+
+pgBackRest integrates with both WAL archive-based replication (hot standby) and streaming replication, and can optionally perform backups directly from the standby.
+
+## Hot standby
+
+A hot standby replicates by replaying WAL segments from the archive and allows read-only queries.
+
+### Configure pgBackRest on the standby
+
+The standby's pgbackrest.conf is similar to the primary's, but uses `--type=standby` on restore to keep the cluster in recovery mode when the end of the WAL stream is reached.
+
+```ini
+# /etc/pgbackrest/pgbackrest.conf on pg-standby
+
+[global]
+repo1-host=repository-host
+log-level-file=detail
+
+[demo]
+pg1-path=/var/lib/postgresql/16/main
+```
+
+### Restore the standby
+
+```bash
+pgbackrest --stanza=demo --type=standby restore
+```
+
+pgBackRest writes the recovery settings to `postgresql.auto.conf` (PostgreSQL 12+) or `recovery.conf` (PostgreSQL 11 and earlier) automatically.
+
+### Configure PostgreSQL on the standby
+
+Enable `hot_standby` to allow read-only connections, and configure archiving so that the standby can push WAL if it is ever promoted to primary:
+
+```ini
+hot_standby = on
+archive_mode = on
+archive_command = 'pgbackrest --stanza=demo archive-push %p'
+```
+
+<Note>
+  When the standby replays WAL from the archive, changes are not visible until the WAL segment containing those changes has been archived from the primary. For lower replication lag, add streaming replication.
+</Note>
+
+## Streaming replication
+
+Streaming replication makes a direct connection from the standby to the primary and applies changes as soon as they are made, greatly reducing lag.
+
+### Prerequisites
+
+<Steps>
+  <Step title="Create a replication user on the primary">
+    ```sql
+    CREATE USER replicator PASSWORD 'strongpassword' REPLICATION;
+    ```
+  </Step>
+
+  <Step title="Allow the standby to connect in pg_hba.conf">
+    Add an entry for the replication user. Replace the IP with the actual address of your standby host:
+
+    ```
+    host    replication     replicator      192.168.1.2/32    md5
+    ```
+
+    Reload PostgreSQL after editing:
+    ```bash
+    pg_ctl reload -D /var/lib/postgresql/16/main
+    ```
+  </Step>
+
+  <Step title="Store the replication password on the standby">
+    Add an entry to `~postgres/.pgpass`:
+
+    ```
+    primary-host:5432:replication:replicator:strongpassword
+    ```
+
+    Set correct permissions:
+    ```bash
+    chmod 600 ~/.pgpass
+    ```
+  </Step>
+
+  <Step title="Configure primary_conninfo in pgBackRest">
+    On the standby, add `recovery-option` to pgbackrest.conf so pgBackRest writes `primary_conninfo` into the recovery file:
+
+    ```ini
+    [demo]
+    pg1-path=/var/lib/postgresql/16/main
+    recovery-option=primary_conninfo=host=primary-host user=replicator
+    ```
+  </Step>
+
+  <Step title="Restore the standby">
+    Stop PostgreSQL on the standby if it is running, then restore:
+
+    ```bash
+    pgbackrest --stanza=demo --delta --type=standby restore
+    ```
+  </Step>
+
+  <Step title="Start the standby">
+    ```bash
+    pg_ctlcluster 16 main start
+    ```
+
+    The PostgreSQL log will confirm that streaming replication has started:
+    ```
+    LOG:  started streaming WAL from primary at ...
+    ```
+  </Step>
+</Steps>
+
+## Backup from a standby
+
+pgBackRest can perform backups from the standby instead of the primary, reducing I/O load on the primary during backup windows.
+
+### How it works
+
+pgBackRest starts and stops the backup on the **primary** (required by PostgreSQL), copies the vast majority of files from the **standby**, then copies a small number of files that are not replicated (logs, statistics) from the primary. The resulting backup is identical to one performed directly on the primary.
+
+If more than one standby is configured, the first running standby found is used.
+
+### Requirements
+
+- The standby must be configured as `pg2-host` / `pg2-path` in the repository host configuration.
+- `backup-standby=y` must be set.
+- Both the primary and standby must be reachable from the host running the backup command.
+
+### Configuration
+
+On the repository host (or wherever the `backup` command runs), add the standby host details:
+
+```ini
+[global]
+backup-standby=y
+
+[demo]
+# Primary
+pg1-path=/var/lib/postgresql/16/main
+pg1-host=pg-primary
+
+# Standby
+pg2-path=/var/lib/postgresql/16/main
+pg2-host=pg-standby
+```
+
+<Note>
+  The database hosts can be listed in any order. pgBackRest automatically determines which is the primary and which is the standby at runtime.
+</Note>
+
+### Run a backup from the standby
+
+The backup command syntax is the same as a normal backup:
+
+```bash
+pgbackrest --stanza=demo backup
+```
+
+The log output will show files being sourced from the standby host:
+
+```
+detail: backup file pg-standby:/var/lib/postgresql/16/main/base/...
+detail: backup file pg-primary:/var/lib/postgresql/16/main/global/pg_control
+```
+
+### Benefits
+
+<CardGroup cols={2}>
+  <Card title="Reduced primary load" icon="gauge">
+    File reads during the backup happen on the standby, not the primary. Only a small set of non-replicated files (pg_xlog, statistics) are read from the primary.
+  </Card>
+  <Card title="Consistent results" icon="database">
+    The backup is started and stopped using PostgreSQL's backup API on the primary, ensuring the backup is fully consistent and usable for restore.
+  </Card>
+  <Card title="Automatic fallback" icon="rotate">
+    If the standby is unavailable, pgBackRest will report an error rather than silently falling back to the primary, avoiding unexpected load.
+  </Card>
+  <Card title="Multi-standby support" icon="server">
+    Multiple standbys can be configured as pg2, pg3, etc. pgBackRest will use the first running standby it finds.
+  </Card>
+</CardGroup>
+
+## Verify standby configuration
+
+After setting up the standby, use the `check` command to confirm it can access the repository:
+
+```bash
+# Run on the standby host
+pgbackrest --stanza=demo --log-level-console=info check
+```
+
+The output will include a note that the check is running in standby mode:
+
+```
+INFO: check command end: completed successfully (because this is a standby)
+```

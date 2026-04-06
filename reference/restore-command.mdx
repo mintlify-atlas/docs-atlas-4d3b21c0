@@ -1,0 +1,171 @@
+---
+title: "restore"
+description: "Restore a PostgreSQL cluster from a backup, with support for point-in-time recovery targets."
+---
+
+The `restore` command copies backup files from the repository to the PostgreSQL data directory and generates the appropriate recovery configuration for PostgreSQL to replay WAL and reach the desired recovery target.
+
+PostgreSQL must be shut down before running a restore. pgBackRest will validate the target data directory before writing files.
+
+## Synopsis
+
+```bash
+pgbackrest [options] --stanza=<stanza> restore
+```
+
+## Options
+
+### Backup selection
+
+<ParamField query="--set" type="string" default="latest">
+  Backup label to restore. Use the label shown by `pgbackrest info` (e.g. `20240101-120000F`). Defaults to the most recent backup.
+</ParamField>
+
+<ParamField query="--delta" type="boolean" default="false">
+  Only restore files whose checksums differ from existing files in the data directory. Significantly faster for partial restores or when cluster files are largely intact. Files not in the backup are removed.
+</ParamField>
+
+### Recovery target
+
+<ParamField query="--type" type="string" default="default">
+  Recovery target type. Controls when PostgreSQL stops replaying WAL. Accepted values:
+
+  - `default` — Recover to the end of the WAL archive (or end of backup if offline).
+  - `immediate` — Stop as soon as a consistent state is reached (end of backup).
+  - `time` — Stop at the timestamp specified by `--target`.
+  - `lsn` — Stop at the LSN specified by `--target` (format: `X/XXXXXXXX`).
+  - `xid` — Stop at the transaction ID specified by `--target`.
+  - `name` — Stop at the named restore point specified by `--target`.
+  - `standby` — Recover to a point suitable for standby promotion, leaving recovery paused.
+  - `none` — Do not generate recovery configuration (offline backup use case).
+</ParamField>
+
+<ParamField query="--target" type="string">
+  Recovery target value. The format depends on `--type`:
+  - For `time`: timestamp in `YYYY-MM-DD HH:MM:SS[TZ]` format (e.g. `"2024-01-15 14:30:00"`).
+  - For `xid`: transaction ID integer (e.g. `"12345"`).
+  - For `lsn`: Log Sequence Number in `X/XXXXXXXX` format (e.g. `"0/15D5678"`).
+  - For `name`: named restore point created with `pg_create_restore_point()`.
+  Not required for `immediate`, `standby`, `default`, `none`, or `preserve` types.
+</ParamField>
+
+<ParamField query="--target-timeline" type="string" default="current">
+  Timeline to follow during recovery. Accepted values:
+  - `current` — Follow the timeline of the restored backup.
+  - `latest` — Follow the latest available timeline in the archive.
+  - A numeric timeline ID (e.g. `"3"`).
+</ParamField>
+
+<ParamField query="--target-action" type="string" default="pause">
+  Action to take when the recovery target is reached. Accepted values:
+  - `pause` — Pause recovery (PostgreSQL >= 9.4; allows inspection before promotion).
+  - `promote` — Promote the standby to primary immediately.
+  - `shutdown` — Shut down the server after reaching the target (PostgreSQL >= 9.5).
+</ParamField>
+
+<ParamField query="--target-exclusive" type="boolean" default="false">
+  Stop recovery immediately before the recovery target rather than at it. Useful for time or XID targets when you want to exclude the target transaction.
+</ParamField>
+
+### Database filtering
+
+<ParamField query="--db-include" type="string">
+  Restore only the specified database(s). Other databases are restored as empty stubs. Can be specified multiple times. Accepts database name or OID.
+</ParamField>
+
+<ParamField query="--db-exclude" type="string">
+  Exclude the specified database(s) from restore. Can be specified multiple times.
+</ParamField>
+
+### Tablespace and link remapping
+
+<ParamField query="--tablespace-map" type="string">
+  Remap a tablespace to a new directory. Format: `oid=/new/path`. Can be specified multiple times for multiple tablespaces.
+</ParamField>
+
+<ParamField query="--tablespace-map-all" type="string">
+  Remap all tablespaces to the specified directory. Each tablespace is placed in a subdirectory named by its OID.
+</ParamField>
+
+<ParamField query="--link-map" type="string">
+  Remap a symlink from the backup to a new target path. Format: `link=/new/path`.
+</ParamField>
+
+<ParamField query="--link-all" type="boolean" default="false">
+  Restore all symlinks from the backup, even those not explicitly listed in `--link-map`. By default, only explicitly mapped links are restored.
+</ParamField>
+
+<ParamField query="--recovery-option" type="string">
+  Set a recovery option directly in `postgresql.auto.conf` (PostgreSQL 12+) or `recovery.conf` (PostgreSQL 11 and earlier). Can be specified multiple times. Useful for setting options like `primary_conninfo` for streaming replication standbys.
+
+  ```bash
+  pgbackrest --stanza=main \
+    --type=standby \
+    --recovery-option="primary_conninfo=host=primary port=5432 user=replicator" \
+    restore
+  ```
+</ParamField>
+
+### Performance
+
+<ParamField query="--process-max" type="integer" default="1">
+  Number of parallel processes for file restore. Increasing this can significantly reduce restore time on systems with fast storage and network.
+</ParamField>
+
+## Examples
+
+Restore the latest backup:
+
+```bash
+pgbackrest --stanza=main restore
+```
+
+Restore and recover to a specific point in time:
+
+```bash
+pgbackrest --stanza=main --type=time --target="2024-01-15 14:30:00" \
+  --target-action=promote restore
+```
+
+Restore a specific backup set using delta mode (faster when cluster files exist):
+
+```bash
+pgbackrest --stanza=main --set=20240101-120000F --delta restore
+```
+
+Restore only a single database:
+
+```bash
+pgbackrest --stanza=main --db-include=mydb --type=immediate \
+  --target-action=promote restore
+```
+
+Restore with tablespace remapping:
+
+```bash
+pgbackrest --stanza=main --tablespace-map=16384=/data/ts1 restore
+```
+
+Restore to a specific LSN:
+
+```bash
+pgbackrest --stanza=main --type=lsn --target=0/15D5678 \
+  --target-action=promote restore
+```
+
+## Recovery configuration
+
+For PostgreSQL 12 and later, pgBackRest writes recovery parameters directly into `postgresql.auto.conf` and creates a `recovery.signal` (or `standby.signal`) file. For PostgreSQL 11 and earlier, it writes a `recovery.conf` file in the data directory.
+
+After restore completes, start PostgreSQL normally:
+
+```bash
+pg_ctl -D /var/lib/postgresql/data start
+```
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Restore completed successfully |
+| `1` | Restore failed |

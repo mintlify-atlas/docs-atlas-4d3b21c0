@@ -1,0 +1,257 @@
+---
+title: "Performance Tuning"
+description: "Optimize pgBackRest backup, restore, and archiving performance with parallelism, compression, asynchronous WAL, and delta restore."
+---
+
+pgBackRest ships with conservative defaults to maintain backward compatibility and avoid surprising resource usage. In practice, the defaults are almost never optimal. This guide covers the options that have the greatest impact on performance and explains how to tune them for your workload.
+
+<Tip>
+  Many performance options can be set per-command in the configuration file. This lets you allocate more resources to restore (where speed is critical) than to backup (where you want to avoid impacting PostgreSQL).
+</Tip>
+
+---
+
+## Parallel Processing with process-max
+
+The `process-max` option controls how many parallel processes pgBackRest spawns for compression, transfer, and checksumming. The default is `1`, which serializes all work and is rarely the right choice.
+
+### Setting process-max per command
+
+Because different commands have different performance profiles, it is best to configure `process-max` in command-specific sections:
+
+```ini
+[global]
+# Fallback for any command not explicitly configured
+process-max=2
+
+[global:backup]
+# Limit backup parallelism to avoid impacting the running database
+process-max=4
+
+[global:restore]
+# Use all available cores — PostgreSQL is down during restore
+process-max=8
+
+[global:archive-push]
+# Parallelize WAL archiving to keep up with high-write workloads
+process-max=3
+
+[global:archive-get]
+# Fewer processes for recovery; WAL is usually fetched sequentially
+process-max=1
+```
+
+### Guidelines
+
+| Command | Recommendation |
+|---------|---------------|
+| `backup` | No more than 25% of available CPUs. The database is running and backup I/O should not degrade query performance. |
+| `restore` | Use all available CPUs. PostgreSQL is offline and there is no competing workload. If the host runs multiple clusters, divide accordingly. |
+| `archive-push` | 2–4 processes is usually sufficient for most write rates. More may be needed for very high-throughput databases. |
+| `archive-get` | 1–2 processes is typically sufficient. Recovery replays WAL sequentially, so pre-fetching more than a few segments ahead has diminishing returns. |
+
+---
+
+## Compression
+
+pgBackRest compresses backup files and WAL archives before writing them to the repository. Choosing the right algorithm significantly affects both backup speed and storage consumption.
+
+### Compression algorithms
+
+| Algorithm | `compress-type` value | Notes |
+|-----------|----------------------|-------|
+| Gzip | `gz` | Default. Wide compatibility, moderate speed. |
+| Zstandard | `zst` | **Recommended.** Much faster than gzip with similar compression ratios. Available since v2.27. |
+| LZ4 | `lz4` | Very fast compression with lower compression ratio. Good for fast disks. |
+| Bzip2 | `bz2` | High compression, slow. Rarely recommended for production. |
+| None | `none` | No compression. Useful for already-compressed data or when storage is cheap and CPU is constrained. |
+
+Set `compress-type` in `[global]` to apply to all commands, or override per command:
+
+```ini
+[global]
+compress-type=zst
+compress-level=3
+```
+
+`compress-level` controls the compression effort (higher = smaller output, slower speed). For Zstandard, the default level provides a good balance; lowering it to `1` or `2` maximizes speed with minimal size penalty.
+
+You can also set a lower compression level for archiving without changing backup compression:
+
+```ini
+[global]
+compress-type=zst
+compress-level=3
+
+[global:archive-push]
+# Lower compression for archiving — latency matters more than size
+compress-level=1
+```
+
+<Info>
+  Compression always happens on the **source host** — the PostgreSQL host for archive-push, or the repository host during backup if reading from a remote PostgreSQL host. This means compressed data travels over the network, reducing bandwidth requirements.
+</Info>
+
+---
+
+## File Bundling
+
+The `repo1-bundle` option combines small files into larger bundles during backup. This reduces the number of individual files in the repository and improves performance — particularly on object stores like S3, Azure Blob Storage, and GCS where file creation is slow and per-operation costs are significant.
+
+```ini
+[global]
+repo1-bundle=y
+```
+
+File bundling also speeds up restore by reducing the number of I/O operations needed to reconstruct the cluster. The tradeoff is that bundled repositories are less convenient for manual file recovery and are not compatible with older versions of pgBackRest (introduced in v2.39).
+
+<Note>
+  File bundles cannot be resumed if a backup is interrupted. Set `repo-bundle-limit` conservatively if you are concerned about large abandoned bundles consuming repository space.
+</Note>
+
+---
+
+## Block-Level Incremental Backup
+
+The `repo1-block` option enables block-level incremental backups, where only the changed portions of large files are stored during differential and incremental backups. This can dramatically reduce both backup size and time for databases with large, slowly-changing files (e.g., large tables with few modifications).
+
+```ini
+[global]
+repo1-block=y
+```
+
+Block-level incremental was introduced in v2.46; v2.52.1 or later is recommended for production use. It is most effective when combined with file bundling (`repo1-bundle=y`).
+
+<Tip>
+  Block-level incremental is particularly valuable for databases with large BLOB or TOAST columns, time-series data appended at the end of large files, or any workload where most of a large file is unchanged between backups.
+</Tip>
+
+---
+
+## Asynchronous WAL Archiving
+
+For high-write databases, synchronous WAL archiving can become a bottleneck: PostgreSQL's `archive_command` must complete before it can recycle the WAL segment. Asynchronous archiving decouples the `archive_command` from the actual transfer to the repository.
+
+With `archive-async=y`, the `archive_command` returns immediately after writing a status file to the spool directory. A background process (or processes) then transfers WAL segments to the repository in batch, looking ahead to queue multiple segments at once.
+
+### Setup
+
+<Steps>
+  <Step title="Create the spool directory">
+    ```bash
+    mkdir -p -m 750 /var/spool/pgbackrest
+    chown postgres:postgres /var/spool/pgbackrest
+    ```
+  </Step>
+
+  <Step title="Configure asynchronous archiving">
+    ```ini
+    [global]
+    spool-path=/var/spool/pgbackrest
+    archive-async=y
+
+    [global:archive-push]
+    process-max=3
+
+    [global:archive-get]
+    process-max=2
+    ```
+  </Step>
+</Steps>
+
+<Note>
+  `process-max` in the async archiving sections is configured separately from `[global]` so it does not affect backup and restore parallelism. WAL segments are read directly from `pg_wal` — they are **not** copied to the spool directory first. The spool directory holds only small status files (typically zero bytes) that track archiving progress.
+</Note>
+
+Asynchronous archiving also benefits multiple-repository setups: when one repository is temporarily unreachable, WAL continues to flow to healthy repositories. Without `archive-async=y`, an unreachable repository can block archiving to all repositories.
+
+---
+
+## Delta Restore
+
+A normal restore requires the PostgreSQL data directory to be empty. The `--delta` option allows pgBackRest to restore into an existing data directory by calculating SHA-1 checksums for each file and only replacing files that differ from the backup.
+
+```bash
+pgbackrest --stanza=my-cluster --delta restore
+```
+
+Delta restore is especially valuable for large databases where re-transferring every file would take a long time. If most of the data directory is unchanged (e.g., after a partial restore or a minor divergence), delta restore can be significantly faster.
+
+<Tip>
+  Delta restore is most efficient when combined with high `process-max` for restore. Since PostgreSQL is down during a restore, you can safely use all available CPUs. It also removes files from the data directory that are not in the backup manifest, so it cleans up divergent changes automatically.
+</Tip>
+
+---
+
+## Fast Backup Start with start-fast
+
+By default, pgBackRest waits for the next regularly scheduled PostgreSQL checkpoint before beginning a backup. Depending on `checkpoint_timeout` and write activity, this wait can be significant.
+
+Setting `start-fast=y` forces an immediate checkpoint at the start of the backup, so the backup begins without delay:
+
+```ini
+[global]
+start-fast=y
+```
+
+Since backups typically run once a day, the additional checkpoint has negligible impact on most systems. However, on extremely busy clusters where checkpoints are already frequent and expensive, you may prefer to omit `start-fast` in the config and pass `--start-fast` on the command line only when needed.
+
+---
+
+## Complete Tuning Example
+
+Below is a representative configuration for a production server with a dedicated repository host, high-write workload, and large database:
+
+```ini
+# /etc/pgbackrest/pgbackrest.conf
+
+[my-cluster]
+pg1-path=/var/lib/postgresql/17/main
+
+[global]
+# Repository
+repo1-host=repo.example.com
+repo1-path=/var/lib/pgbackrest
+
+# Compression — zst is fastest with good ratios
+compress-type=zst
+compress-level=3
+
+# File bundling — reduces file count, essential for object stores
+repo1-bundle=y
+
+# Block-level incremental — saves space on large slowly-changing files
+repo1-block=y
+
+# Start backup immediately without waiting for a checkpoint
+start-fast=y
+
+# Async WAL archiving
+spool-path=/var/spool/pgbackrest
+archive-async=y
+
+# Default parallelism (fallback)
+process-max=2
+
+[global:backup]
+# Limit backup parallelism to ~25% of CPUs on an 16-core host
+process-max=4
+
+[global:restore]
+# Use all CPUs during restore — database is offline
+process-max=16
+
+[global:archive-push]
+# Parallel archiving for high-write workloads
+process-max=3
+# Lower compression level for archiving to reduce latency
+compress-level=1
+
+[global:archive-get]
+# Recovery is sequential; 2 processes for look-ahead prefetch
+process-max=2
+```
+
+<Note>
+  Always test your configuration on a non-production system before deploying. Optimal `process-max` values depend on your disk I/O subsystem, network bandwidth, and CPU count — the numbers above are starting points, not universal recommendations.
+</Note>

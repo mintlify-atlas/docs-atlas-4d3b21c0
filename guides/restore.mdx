@@ -1,0 +1,237 @@
+---
+title: "Restore"
+description: "Restore a PostgreSQL cluster from a pgBackRest backup, with options for delta restore, selective databases, tablespace remapping, and Point-in-Time Recovery."
+---
+
+A restore copies a backup set back to a database cluster directory so it can be started as a live PostgreSQL instance. The restore command handles file placement, ownership, and recovery configuration automatically.
+
+## Basic restore
+
+<Steps>
+  <Step title="Stop PostgreSQL">
+    The cluster must be stopped before restoring. All files in the data directory will be replaced.
+
+    ```bash
+    # systemd
+    sudo systemctl stop postgresql
+
+    # pg_ctl
+    pg_ctl stop -D /var/lib/postgresql/data
+    ```
+  </Step>
+  <Step title="Clear the data directory">
+    For a standard (non-delta) restore, the data directory must be empty:
+
+    ```bash
+    rm -rf /var/lib/postgresql/data/*
+    ```
+  </Step>
+  <Step title="Run the restore">
+    ```bash
+    pgbackrest --stanza=demo restore
+    ```
+
+    pgBackRest selects the latest backup automatically, restores all files, and writes a `postgresql.auto.conf` (or `recovery.conf` on older versions) with a `restore_command` so PostgreSQL can replay WAL during startup.
+  </Step>
+  <Step title="Start PostgreSQL">
+    ```bash
+    sudo systemctl start postgresql
+    ```
+
+    PostgreSQL will enter recovery mode, replay WAL to the end of the archive, and then promote to a primary.
+  </Step>
+</Steps>
+
+## Delta restore
+
+A delta restore compares the SHA-1 checksum of each file in the data directory against the backup manifest. Only files that differ are replaced — unchanged files are left in place. Files that exist locally but are absent from the backup are removed.
+
+This avoids rewriting the entire data directory and is significantly faster for large clusters where most data has not changed.
+
+```bash
+pgbackrest --stanza=demo --delta restore
+```
+
+<Tip>
+Delta restore works well in combination with `--process-max` since PostgreSQL is stopped during the restore and the full CPU/I/O capacity is available.
+
+```bash
+pgbackrest --stanza=demo --delta --process-max=8 restore
+```
+</Tip>
+
+## Restoring a specific backup set
+
+By default pgBackRest restores the most recent backup. Use `--set` to restore a specific backup label:
+
+```bash
+# List available backups
+pgbackrest --stanza=demo info
+
+# Restore a specific backup set
+pgbackrest --stanza=demo --set=20240101-060000F restore
+```
+
+<Note>
+The backup label is shown by the `info` command in the format `YYYYMMDD-HHMMSSx` where `x` is `F` (full), `D` (differential), or `I` (incremental).
+</Note>
+
+## Point-in-Time Recovery (PITR)
+
+PITR replays WAL up to a specific point rather than all the way to the end of the archive. This is the primary recovery tool for data corruption scenarios such as accidental table drops or deletes.
+
+<Tabs>
+  <Tab title="Time-based">
+    Recover to a specific timestamp. Use a timestamp as reported by PostgreSQL to avoid timezone confusion:
+
+    ```sql
+    -- Get the current timestamp from PostgreSQL
+    SELECT current_timestamp;
+    ```
+
+    ```bash
+    pgbackrest --stanza=demo \
+      --delta \
+      --type=time \
+      --target="2024-01-15 14:30:00-05" \
+      --target-action=promote \
+      restore
+    ```
+  </Tab>
+  <Tab title="LSN-based">
+    Recover to a specific Log Sequence Number:
+
+    ```bash
+    pgbackrest --stanza=demo \
+      --delta \
+      --type=lsn \
+      --target=0/1234ABCD \
+      --target-action=promote \
+      restore
+    ```
+  </Tab>
+  <Tab title="Transaction ID">
+    Recover to a specific transaction ID:
+
+    ```bash
+    pgbackrest --stanza=demo \
+      --delta \
+      --type=xid \
+      --target=1234567 \
+      --target-action=promote \
+      restore
+    ```
+  </Tab>
+  <Tab title="Named restore point">
+    Recover to a named restore point created with `pg_create_restore_point()`:
+
+    ```sql
+    SELECT pg_create_restore_point('before-migration');
+    ```
+
+    ```bash
+    pgbackrest --stanza=demo \
+      --delta \
+      --type=name \
+      --target=before-migration \
+      --target-action=promote \
+      restore
+    ```
+  </Tab>
+</Tabs>
+
+pgBackRest automatically selects the most recent backup that can reach the target. If the wrong backup is selected (target is earlier than the backup stop time), recovery will fail to reach the target.
+
+<Warning>
+`--target-action=promote` causes PostgreSQL to promote to a primary after reaching the recovery target. Without it, the cluster pauses in recovery at the target point and waits for manual intervention.
+</Warning>
+
+## Selective database restore
+
+To save space or time, you can restore only specific databases from a backup. Unselected databases are restored as sparse zeroed files — PostgreSQL can apply WAL on them but they are not usable afterward and must be dropped.
+
+Built-in databases (`template0`, `template1`, and `postgres`) are always restored regardless of the `--db-include` list.
+
+```bash
+# Restore only the 'sales' database (and built-in databases)
+pgbackrest --stanza=demo \
+  --delta \
+  --db-include=sales \
+  --type=immediate \
+  --target-action=promote \
+  restore
+```
+
+To find the database names in a backup before restoring:
+
+```bash
+pgbackrest --stanza=demo --set=20240101-060000F info
+```
+
+<Warning>
+Use `--type=immediate` with selective restores. Without it, PostgreSQL may flag zeroed pages as errors after reaching consistency. For PostgreSQL 13+, `ignore_invalid_pages=on` in `postgresql.conf` is an alternative.
+
+After recovery, drop any excluded databases — they are invalid and cannot be used.
+</Warning>
+
+## Tablespace remapping
+
+When restoring to a different host or directory layout, tablespace paths from the original cluster may not exist. Use `--tablespace-map` to redirect individual tablespaces, or `--tablespace-map-all` to redirect all tablespaces to a single directory.
+
+```bash
+# Remap a specific tablespace by OID
+pgbackrest --stanza=demo \
+  --tablespace-map=16384=/mnt/fast-ssd/tablespace1 \
+  restore
+
+# Remap all tablespaces to a single root directory
+pgbackrest --stanza=demo \
+  --tablespace-map-all=/mnt/tablespaces \
+  restore
+```
+
+<Note>
+Tablespace OIDs are shown in the `info` command output and in `pg_tablespace` system catalog.
+</Note>
+
+## Link remapping
+
+PostgreSQL supports symbolic links inside the data directory (for example, `pg_wal` pointing to a separate disk). pgBackRest records these links in the backup manifest and recreates them on restore.
+
+To redirect a link to a different location on the restore host:
+
+```bash
+# Remap pg_wal to a different path
+pgbackrest --stanza=demo \
+  --link-map=pg_wal=/mnt/wal-disk/pg_wal \
+  restore
+```
+
+To restore all links as normal directories (no symbolic links created):
+
+```bash
+pgbackrest --stanza=demo --link-all restore
+```
+
+## File ownership
+
+**Non-root restore:** All restored files belong to the user and group running pgBackRest. If existing files have different ownership and the executing user cannot change it, the restore fails. Ownership must be corrected by a privileged user before retrying.
+
+**Root restore:** pgBackRest recreates the ownership recorded in the backup manifest. Only user and group *names* are stored (not numeric IDs), so the same names must exist on the restore host. If a name cannot be resolved, ownership falls back to the data directory owner, then to `root`.
+
+## Standby restore
+
+To create a streaming replication standby from a backup:
+
+```bash
+pgbackrest --stanza=demo \
+  --delta \
+  --type=standby \
+  restore
+```
+
+The `--type=standby` option writes a `standby.signal` file (PostgreSQL 12+) or `recovery.conf` with `standby_mode=on`, causing PostgreSQL to remain in continuous recovery mode and accept streaming replication connections.
+
+<Note>
+If the standby is intended for reporting or testing rather than serving as a failover target, set `archive_mode=off` in `postgresql.conf` before starting it to prevent the standby from writing WAL to the repository.
+</Note>

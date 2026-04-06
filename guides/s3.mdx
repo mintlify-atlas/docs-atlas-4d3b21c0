@@ -1,0 +1,249 @@
+---
+title: "Amazon S3"
+description: "Configure pgBackRest to store backups and WAL archives in Amazon S3 or any S3-compatible object store."
+---
+
+pgBackRest supports storing repositories in Amazon S3 and any S3-compatible object store such as MinIO. Set `repo1-type=s3` and provide the required connection options.
+
+<Note>
+The S3 bucket must be created before running `stanza-create`. pgBackRest does not create buckets automatically. The repository can live at the bucket root (`/`) but placing it in a subdirectory (e.g. `/demo`) is recommended so that other data can coexist in the same bucket.
+</Note>
+
+## Required options
+
+| Option | Description |
+|---|---|
+| `repo1-s3-bucket` | Name of the S3 bucket |
+| `repo1-s3-endpoint` | S3 endpoint hostname (e.g. `s3.amazonaws.com`) |
+| `repo1-s3-region` | AWS region the bucket is in (e.g. `us-east-1`) |
+| `repo1-s3-key` | AWS access key ID (omit when using IAM role auth) |
+| `repo1-s3-key-secret` | AWS secret access key (omit when using IAM role auth) |
+
+## Basic configuration
+
+<Steps>
+  <Step title="Create the bucket">
+    Create the S3 bucket in the AWS console or with the CLI, then ensure the IAM user or role has the required permissions (see [IAM policy](#iam-policy) below).
+  </Step>
+
+  <Step title="Add S3 options to pgbackrest.conf">
+    ```ini
+    [global]
+    repo1-type=s3
+    repo1-path=/demo
+    repo1-s3-bucket=my-pgbackrest-bucket
+    repo1-s3-endpoint=s3.amazonaws.com
+    repo1-s3-region=us-east-1
+    repo1-s3-key=AKIAIOSFODNN7EXAMPLE
+    repo1-s3-key-secret=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
+
+    [demo]
+    pg1-path=/var/lib/postgresql/14/main
+    ```
+  </Step>
+
+  <Step title="Create the stanza">
+    ```bash
+    pgbackrest --stanza=demo stanza-create
+    ```
+  </Step>
+
+  <Step title="Enable file bundling (recommended)">
+    File creation in S3 has higher latency than a local filesystem. Bundling small files together significantly improves backup and restore performance.
+
+    ```ini
+    [global]
+    repo1-bundle=y
+    ```
+  </Step>
+</Steps>
+
+## Authentication methods
+
+pgBackRest supports four key types, controlled by `repo1-s3-key-type`.
+
+<Tabs>
+  <Tab title="Shared keys (default)">
+    Provide `repo1-s3-key` and `repo1-s3-key-secret` directly in the configuration file. This is the default (`repo1-s3-key-type=shared`) and works everywhere.
+
+    ```ini
+    [global]
+    repo1-type=s3
+    repo1-s3-key-type=shared
+    repo1-s3-key=AKIAIOSFODNN7EXAMPLE
+    repo1-s3-key-secret=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
+    ```
+
+    <Tip>
+    Store credentials in a separate file (e.g. `/etc/pgbackrest/pgbackrest-secret.conf`) with mode `0640` and use the `--config-include-path` option so that secrets are not co-located with general configuration.
+    </Tip>
+  </Tab>
+
+  <Tab title="IAM role (EC2)">
+    When the PostgreSQL host is an EC2 instance with an associated IAM role, set `repo1-s3-key-type=auto`. pgBackRest fetches temporary credentials from the EC2 instance metadata service (IMDSv2) automatically and refreshes them before they expire.
+
+    ```ini
+    [global]
+    repo1-type=s3
+    repo1-path=/demo
+    repo1-s3-bucket=my-pgbackrest-bucket
+    repo1-s3-endpoint=s3.amazonaws.com
+    repo1-s3-region=us-east-1
+    repo1-s3-key-type=auto
+    ```
+
+    No `repo1-s3-key` or `repo1-s3-key-secret` is needed.
+  </Tab>
+
+  <Tab title="Web identity (EKS)">
+    For EKS workloads using IAM Roles for Service Accounts (IRSA), set `repo1-s3-key-type=web-id`. pgBackRest reads the role ARN and token file path from the `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE` environment variables that the EKS pod identity webhook injects automatically.
+
+    ```ini
+    [global]
+    repo1-type=s3
+    repo1-path=/demo
+    repo1-s3-bucket=my-pgbackrest-bucket
+    repo1-s3-endpoint=s3.amazonaws.com
+    repo1-s3-region=us-east-1
+    repo1-s3-key-type=web-id
+    ```
+  </Tab>
+
+  <Tab title="Pod identity (EKS)">
+    For EKS Pod Identity (the newer replacement for IRSA), set `repo1-s3-key-type=pod-id`. pgBackRest reads `AWS_CONTAINER_CREDENTIALS_FULL_URI` and `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` from the environment.
+
+    ```ini
+    [global]
+    repo1-type=s3
+    repo1-path=/demo
+    repo1-s3-bucket=my-pgbackrest-bucket
+    repo1-s3-endpoint=s3.amazonaws.com
+    repo1-s3-region=us-east-1
+    repo1-s3-key-type=pod-id
+    ```
+  </Tab>
+</Tabs>
+
+## URI style
+
+The `repo1-s3-uri-style` option controls how bucket names are embedded in request URIs.
+
+| Value | URI format | When to use |
+|---|---|---|
+| `host` (default) | `https://bucket.s3.amazonaws.com/key` | AWS S3 and most managed services |
+| `path` | `https://s3.amazonaws.com/bucket/key` | Self-hosted stores that do not support virtual-hosted style |
+
+```ini
+# Path-style URIs (e.g. for MinIO with a custom endpoint)
+repo1-s3-uri-style=path
+```
+
+## S3-compatible object stores (MinIO, etc.)
+
+Point `repo1-s3-endpoint` at your custom endpoint and set `repo1-s3-uri-style=path` if the server does not support virtual-hosted bucket names.
+
+```ini
+[global]
+repo1-type=s3
+repo1-path=/demo
+repo1-s3-bucket=my-pgbackrest-bucket
+repo1-s3-endpoint=minio.internal.example.com
+repo1-s3-region=us-east-1
+repo1-s3-key=minioadmin
+repo1-s3-key-secret=minioadmin
+repo1-s3-uri-style=path
+# Disable TLS verification when using a self-signed certificate
+repo1-storage-verify-tls=n
+```
+
+<Warning>
+**Do not use dots in bucket names.** When `repo1-s3-uri-style=host` (the default), pgBackRest constructs a hostname of the form `bucket.endpoint`. A bucket name containing dots causes TLS certificate validation to fail because the wildcard SAN (`*.endpoint`) does not match multi-level labels (RFC 2818). Use hyphens instead: `my-pgbackrest-bucket` not `my.pgbackrest.bucket`.
+</Warning>
+
+## TLS and SSL options
+
+| Option | Default | Description |
+|---|---|---|
+| `repo1-storage-verify-tls` | `y` | Verify the server TLS certificate. Set to `n` only for self-signed certs in test environments. |
+| `repo1-storage-ca-file` | — | Path to a PEM CA bundle to use instead of the system CA store. |
+| `repo1-storage-ca-path` | — | Directory containing hashed CA certificates (OpenSSL `c_rehash` format). |
+
+## IAM policy
+
+Restrict the IAM user or role to the minimum permissions required. The following policy limits access to a single bucket and repository path:
+
+```json
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Effect": "Allow",
+            "Action": ["s3:ListBucket"],
+            "Resource": ["arn:aws:s3:::my-pgbackrest-bucket"],
+            "Condition": {
+                "StringEquals": {
+                    "s3:prefix": ["", "demo"],
+                    "s3:delimiter": ["/"]
+                }
+            }
+        },
+        {
+            "Effect": "Allow",
+            "Action": ["s3:ListBucket"],
+            "Resource": ["arn:aws:s3:::my-pgbackrest-bucket"],
+            "Condition": {
+                "StringLike": {
+                    "s3:prefix": ["demo/*"]
+                }
+            }
+        },
+        {
+            "Effect": "Allow",
+            "Action": [
+                "s3:PutObject",
+                "s3:PutObjectTagging",
+                "s3:GetObject",
+                "s3:GetObjectVersion",
+                "s3:DeleteObject"
+            ],
+            "Resource": ["arn:aws:s3:::my-pgbackrest-bucket/demo/*"]
+        }
+    ]
+}
+```
+
+## Complete example
+
+```ini
+[global]
+# S3 repository
+repo1-type=s3
+repo1-path=/demo
+repo1-s3-bucket=my-pgbackrest-bucket
+repo1-s3-endpoint=s3.amazonaws.com
+repo1-s3-region=us-east-1
+repo1-s3-key=AKIAIOSFODNN7EXAMPLE
+repo1-s3-key-secret=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
+
+# Optional: client-side encryption
+repo1-cipher-type=aes-256-cbc
+repo1-cipher-pass=<strong-random-passphrase>
+
+# Performance tuning for object stores
+repo1-bundle=y
+process-max=4
+
+[global:archive-push]
+compress-level=3
+
+[demo]
+pg1-path=/var/lib/postgresql/14/main
+```
+
+Once configured, all pgBackRest commands work the same as with a local repository:
+
+```bash
+pgbackrest --stanza=demo --log-level-console=info backup
+pgbackrest --stanza=demo info
+pgbackrest --stanza=demo --delta restore
+```

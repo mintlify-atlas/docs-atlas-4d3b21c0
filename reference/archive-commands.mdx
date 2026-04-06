@@ -1,0 +1,131 @@
+---
+title: "archive-push & archive-get"
+description: "Archive WAL segments to the repository with archive-push, and retrieve them during recovery with archive-get."
+---
+
+pgBackRest replaces PostgreSQL's native WAL archiving with two commands: `archive-push` writes WAL segments to the repository, and `archive-get` retrieves them during recovery. Both commands are invoked by PostgreSQL via `archive_command` and `restore_command` in `postgresql.conf`.
+
+## archive-push
+
+Pushes a WAL segment from the PostgreSQL WAL directory to the configured repository. The command is called by PostgreSQL for every WAL segment that is ready to archive.
+
+pgBackRest verifies that the segment is not already present in the archive with a different checksum before writing, which prevents silent data corruption. The segment is compressed and, if configured, encrypted before storage.
+
+### Synopsis
+
+```bash
+pgbackrest [options] --stanza=<stanza> archive-push <wal-segment-path>
+```
+
+### Options
+
+<ParamField query="--archive-async" type="boolean" default="false">
+  Enable asynchronous archiving. Instead of transferring the WAL segment synchronously, `archive-push` queues the segment for transfer by a background async process. This dramatically reduces the time PostgreSQL blocks waiting for archiving to complete. Recommended for high-transaction-rate systems.
+</ParamField>
+
+<ParamField query="--spool-path" type="string" default="/var/spool/pgbackrest">
+  Directory used to queue WAL segments when `--archive-async` is enabled. Must be on local storage, accessible by the PostgreSQL and pgBackRest processes.
+</ParamField>
+
+<ParamField query="--process-max" type="integer" default="1">
+  Number of parallel processes used by the async background process to transfer WAL segments. Only applies when `--archive-async` is enabled.
+</ParamField>
+
+<ParamField query="--compress-type" type="string" default="gz">
+  Compression algorithm to apply to archived WAL segments. Accepted values: `none`, `gz`, `bz2`, `lz4`, `zst`.
+</ParamField>
+
+<ParamField query="--archive-push-queue-max" type="string" default="4GiB">
+  Maximum size of the async spool queue. When the queue exceeds this size, new WAL segments are dropped and a warning is logged. This prevents the WAL directory from filling the spool disk. Accepts size suffixes: `KiB`, `MiB`, `GiB`, `TiB`.
+</ParamField>
+
+### Configuring archive_command
+
+Set `archive_mode = on` and configure `archive_command` in `postgresql.conf`:
+
+```ini
+archive_mode = on
+archive_command = 'pgbackrest --stanza=main archive-push %p'
+```
+
+For asynchronous archiving:
+
+```ini
+archive_mode = on
+archive_command = 'pgbackrest --stanza=main --archive-async archive-push %p'
+```
+
+Reload PostgreSQL after changing these settings:
+
+```bash
+pg_ctl reload -D /var/lib/postgresql/data
+```
+
+---
+
+## archive-get
+
+Retrieves a WAL segment from the repository and writes it to the PostgreSQL WAL directory. PostgreSQL calls this command during recovery via `restore_command` when it needs a WAL segment that is not available locally.
+
+`archive-get` searches all configured repositories and returns the first matching segment. If the segment is not found, it returns exit code 1, which signals PostgreSQL that archiving is not available for that segment.
+
+### Synopsis
+
+```bash
+pgbackrest [options] --stanza=<stanza> archive-get <wal-segment-name> <destination-path>
+```
+
+### Options
+
+<ParamField query="--archive-async" type="boolean" default="false">
+  Enable asynchronous retrieval. A background process pre-fetches WAL segments ahead of what PostgreSQL is currently requesting, reducing recovery time by overlapping network/disk I/O with PostgreSQL's WAL replay.
+</ParamField>
+
+<ParamField query="--spool-path" type="string" default="/var/spool/pgbackrest">
+  Local directory used to cache pre-fetched WAL segments when `--archive-async` is enabled.
+</ParamField>
+
+<ParamField query="--process-max" type="integer" default="1">
+  Number of parallel processes used to pre-fetch WAL segments when `--archive-async` is enabled.
+</ParamField>
+
+<ParamField query="--archive-missing-retry" type="boolean" default="true">
+  Retry retrieving a WAL segment if it is not found. PostgreSQL sometimes requests segments that have not yet been archived; retrying reduces false negatives.
+</ParamField>
+
+### Configuring restore_command
+
+Set `restore_command` in `postgresql.conf` (PostgreSQL 12+) or `recovery.conf` (PostgreSQL 11 and earlier):
+
+```ini
+restore_command = 'pgbackrest --stanza=main archive-get %f %p'
+```
+
+pgBackRest's `restore` command writes this setting automatically. Manual configuration is only needed when building recovery files by hand.
+
+For asynchronous get:
+
+```ini
+restore_command = 'pgbackrest --stanza=main --archive-async archive-get %f %p'
+```
+
+---
+
+## Verifying archive configuration
+
+Use the `check` command to confirm that `archive_command` is working and WAL segments are reaching the repository:
+
+```bash
+pgbackrest --stanza=main check
+```
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Success (segment pushed or retrieved) |
+| `1` | Segment not found (archive-get only) — PostgreSQL will fall back to streaming replication |
+
+<Tip>
+  Enable `--archive-async` when archiving becomes a bottleneck. Monitor `/var/log/pgbackrest` for async warnings indicating the queue is filling up.
+</Tip>

@@ -1,0 +1,248 @@
+---
+title: "Stanza Management"
+description: "Create, upgrade, and delete pgBackRest stanzas for managing PostgreSQL cluster backups."
+---
+
+A **stanza** is a named configuration section that defines a relationship between a pgBackRest repository and a PostgreSQL cluster. Every backup, archive, and restore operation targets a specific stanza. Each PostgreSQL cluster you want to back up requires its own stanza, and a single repository host can serve multiple stanzas simultaneously.
+
+The stanza name is arbitrary but should clearly identify the PostgreSQL cluster. It maps to subdirectories in the backup repository and to configuration sections in `/etc/pgbackrest/pgbackrest.conf`.
+
+## stanza-create
+
+The `stanza-create` command initializes the stanza by writing `archive.info` and `backup.info` files into the repository. These files store the PostgreSQL version, system identifier, and catalog version that pgBackRest uses to validate all subsequent operations.
+
+<Note>
+  Run `stanza-create` once per repository when setting up a new cluster. It is safe to re-run if the stanza already exists and is valid — pgBackRest will verify consistency and repair a missing `.info` or `.info.copy` file if one of the pair is present.
+</Note>
+
+<Steps>
+  <Step title="Configure the stanza in pgbackrest.conf">
+    Add a stanza section with the path to your PostgreSQL data directory:
+
+    ```ini
+    [my-cluster]
+    pg1-path=/var/lib/postgresql/17/main
+
+    [global]
+    repo1-path=/var/lib/pgbackrest
+    repo1-retention-full=2
+    start-fast=y
+    ```
+  </Step>
+
+  <Step title="Run stanza-create">
+    Execute the command as the `postgres` user (or whichever user runs pgBackRest):
+
+    ```bash
+    pgbackrest --stanza=my-cluster --log-level-console=info stanza-create
+    ```
+
+    pgBackRest connects to the running PostgreSQL instance to read `pg_control`, then writes the info files to the repository. The cluster must be running unless `--online=n` is specified for offline creation.
+  </Step>
+
+  <Step title="Verify with check">
+    Run the `check` command to confirm archiving and backup configuration are correct:
+
+    ```bash
+    pgbackrest --stanza=my-cluster --log-level-console=info check
+    ```
+  </Step>
+</Steps>
+
+**What stanza-create writes to the repository:**
+
+| File | Purpose |
+|------|---------|
+| `archive/<stanza>/archive.info` | PostgreSQL version and system ID for WAL archiving |
+| `archive/<stanza>/archive.info.copy` | Redundant copy for corruption detection |
+| `backup/<stanza>/backup.info` | PostgreSQL version, system ID, and catalog version |
+| `backup/<stanza>/backup.info.copy` | Redundant copy for corruption detection |
+
+If the repository is encrypted, `stanza-create` also generates a unique cipher passphrase for the stanza and stores it encrypted within the info files.
+
+### Error conditions
+
+`stanza-create` returns an error if:
+- The archive or backup directory is non-empty but the `.info` files are missing (indicates possible repository corruption).
+- Only one of the `.info` / `.info.copy` pair exists for archive or backup (the other is missing entirely) — pgBackRest cannot safely determine which copy is authoritative.
+
+---
+
+## stanza-upgrade
+
+The `stanza-upgrade` command updates the stanza info files after a PostgreSQL **major version upgrade**. It reads the new PostgreSQL version and system identifier from `pg_control` and writes them into `archive.info` and `backup.info`.
+
+<Note>
+  Run `stanza-upgrade` after completing a major version upgrade with `pg_upgrade`. The new PostgreSQL cluster must be running when you execute this command.
+</Note>
+
+```bash
+pgbackrest --stanza=my-cluster --log-level-console=info stanza-upgrade
+```
+
+pgBackRest updates `archive.info` and `backup.info` independently — if one already matches the new version it is left unchanged. The command verifies that both files are in sync before saving.
+
+**Typical upgrade workflow:**
+
+<Steps>
+  <Step title="Take a backup before upgrading">
+    ```bash
+    pgbackrest --stanza=my-cluster --type=full backup
+    ```
+  </Step>
+
+  <Step title="Stop the old PostgreSQL cluster and run pg_upgrade">
+    ```bash
+    pg_ctl stop -D /var/lib/postgresql/16/main
+    pg_upgrade \
+      --old-bindir=/usr/lib/postgresql/16/bin \
+      --new-bindir=/usr/lib/postgresql/17/bin \
+      --old-datadir=/var/lib/postgresql/16/main \
+      --new-datadir=/var/lib/postgresql/17/main
+    ```
+  </Step>
+
+  <Step title="Update pgbackrest.conf with the new data directory">
+    ```ini
+    [my-cluster]
+    pg1-path=/var/lib/postgresql/17/main
+    ```
+  </Step>
+
+  <Step title="Start the new PostgreSQL cluster">
+    ```bash
+    pg_ctl start -D /var/lib/postgresql/17/main
+    ```
+  </Step>
+
+  <Step title="Run stanza-upgrade">
+    ```bash
+    pgbackrest --stanza=my-cluster --log-level-console=info stanza-upgrade
+    ```
+  </Step>
+</Steps>
+
+If both info files already reflect the current PostgreSQL version, `stanza-upgrade` logs that the stanza is already up to date and exits cleanly.
+
+---
+
+## stanza-delete
+
+The `stanza-delete` command permanently removes all stanza data from the repository — every backup, WAL archive segment, and info file associated with the stanza.
+
+<Warning>
+  `stanza-delete` is **irreversible**. All backups and WAL archives for the stanza will be permanently deleted from the repository. Ensure you have an independent copy of any data you need before proceeding, and confirm you are targeting the correct stanza.
+</Warning>
+
+Before deleting a stanza:
+
+1. **Stop the PostgreSQL cluster** — prevents new WAL from being archived.
+2. **Run `pgbackrest stop`** for the stanza — creates a stop file that `stanza-delete` requires.
+3. **Run `stanza-delete`** targeting a specific repository.
+
+```bash
+# Stop pgBackRest operations for this stanza
+pgbackrest --stanza=my-cluster --log-level-console=info stop
+
+# Delete from repository 1
+pgbackrest --stanza=my-cluster --repo=1 --log-level-console=info stanza-delete
+```
+
+<Note>
+  Unlike most pgBackRest commands, `stanza-delete` **requires** a stop file to exist before it will remove non-empty stanza directories. This is intentional — it ensures the deletion is deliberate. The stop file is removed automatically after a successful delete.
+</Note>
+
+If PostgreSQL is still running and `--force` is not specified, pgBackRest will refuse to delete the stanza. Use `--force` only when you are certain the cluster is no longer writing to the repository.
+
+With multiple repositories configured, `stanza-delete` requires the `--repo` option to specify which repository to target. Run it separately for each repository you want to clean up.
+
+---
+
+## Multiple Stanzas
+
+A single repository host can serve multiple PostgreSQL clusters, each with its own stanza. This is the most common enterprise configuration when using a dedicated backup host.
+
+### Configuration file structure
+
+Each stanza gets its own named section in `pgbackrest.conf`. Global options shared across all stanzas go in `[global]`:
+
+```ini
+[stanza1]
+pg1-path=/var/lib/postgresql/17/stanza1
+
+[stanza2]
+pg1-path=/var/lib/postgresql/17/stanza2
+
+[global]
+repo1-path=/var/lib/pgbackrest
+repo1-retention-full=2
+start-fast=y
+log-level-file=detail
+```
+
+On a dedicated repository host, each stanza section references its corresponding PostgreSQL host:
+
+```ini
+[stanza1]
+pg1-path=/var/lib/postgresql/17/main
+pg1-host=pg-host-1
+
+[stanza2]
+pg1-path=/var/lib/postgresql/17/main
+pg1-host=pg-host-2
+
+[global]
+repo1-path=/var/lib/pgbackrest
+repo1-retention-full=2
+```
+
+Operations always target a single stanza via the `--stanza` option:
+
+```bash
+# Back up stanza1
+pgbackrest --stanza=stanza1 backup
+
+# Back up stanza2
+pgbackrest --stanza=stanza2 backup
+```
+
+Commands like `stanza-create` and `stanza-upgrade` automatically operate across all configured repositories for the named stanza, while `stanza-delete` requires `--repo` to be explicit about which repository is affected.
+
+---
+
+## Starting and Stopping pgBackRest
+
+pgBackRest provides `start` and `stop` commands to control whether write operations are permitted. This is useful when promoting a standby for testing, or when you need to prevent a cluster from writing to the backup repository temporarily.
+
+The commands blocked by `stop` are: `archive-push`, `backup`, `expire`, `stanza-create`, and `stanza-upgrade`. Read operations like `restore` and `archive-get` are not affected.
+
+### Global stop (all stanzas)
+
+```bash
+# Prevent all pgBackRest write operations on this host
+pgbackrest stop
+
+# Re-enable write operations
+pgbackrest start
+```
+
+### Per-stanza stop
+
+```bash
+# Stop only for a specific stanza
+pgbackrest --stanza=my-cluster stop
+
+# Re-enable for that stanza
+pgbackrest --stanza=my-cluster start
+```
+
+<Note>
+  Stopping pgBackRest does not terminate currently running processes. Use `--force` with `stop` to send a SIGTERM to any running pgBackRest processes holding lock files.
+</Note>
+
+```bash
+# Stop and signal running processes to terminate
+pgbackrest --stanza=my-cluster --force stop
+```
+
+Write commands that were in progress before the stop will not automatically restart after `start` is run — they must be re-initiated manually.

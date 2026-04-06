@@ -1,0 +1,333 @@
+---
+title: "Monitoring"
+description: "Monitor pgBackRest using the info command, JSON output, log files, and integrity verification with the check and verify commands."
+---
+
+Monitoring pgBackRest is an important part of operating any production PostgreSQL system. pgBackRest provides several tools: the `info` command for backup status, the `check` command for configuration validation, and the `verify` command for repository integrity.
+
+## The info command
+
+`pgbackrest info` outputs the status of all stanzas and their backups. It supports two output formats: human-readable text (default) and JSON for programmatic consumption.
+
+### Text output
+
+```bash
+pgbackrest info
+```
+
+Example output:
+
+```
+stanza: demo
+    status: ok
+    cipher: aes-256-cbc
+
+    db (current)
+        wal archive min/max (16): 000000010000000000000001/00000001000000000000000F
+
+        full backup: 20240115-120000F
+            timestamp start/stop: 2024-01-15 12:00:00+00 / 2024-01-15 12:04:32+00
+            wal start/stop: 000000010000000000000002 / 000000010000000000000003
+            database size: 25.6MB, database backup size: 25.6MB
+            repo1: backup set size: 3.1MB, backup size: 3.1MB
+
+        diff backup: 20240115-180000D
+            timestamp start/stop: 2024-01-15 18:00:00+00 / 2024-01-15 18:01:12+00
+            wal start/stop: 00000001000000000000000A / 00000001000000000000000B
+            database size: 25.8MB, database backup size: 456KB
+            repo1: backup set size: 3.1MB, backup size: 56.2KB
+```
+
+Filter by stanza name to reduce output:
+
+```bash
+pgbackrest --stanza=demo info
+```
+
+### JSON output
+
+JSON output is suited for integration with monitoring systems, dashboards, and scripting:
+
+```bash
+pgbackrest --output=json info
+```
+
+```bash
+# Filter by stanza
+pgbackrest --output=json --stanza=demo info
+```
+
+The JSON structure for each stanza includes:
+
+```json
+[
+  {
+    "archive": [
+      {
+        "database": { "id": 1, "repo-key": 1 },
+        "id": "16-1",
+        "max": "00000001000000000000000F",
+        "min": "000000010000000000000001"
+      }
+    ],
+    "backup": [
+      {
+        "archive": {
+          "start": "000000010000000000000002",
+          "stop": "000000010000000000000003"
+        },
+        "info": {
+          "delta": 26843545,
+          "repository": {
+            "delta": 3198765,
+            "size": 3198765
+          },
+          "size": 26843545
+        },
+        "label": "20240115-120000F",
+        "prior": null,
+        "timestamp": {
+          "start": 1705315200,
+          "stop": 1705315472
+        },
+        "type": "full"
+      }
+    ],
+    "cipher": "aes-256-cbc",
+    "db": [
+      {
+        "id": 1,
+        "repo-key": 1,
+        "system-id": 7234567890123456789,
+        "version": "16"
+      }
+    ],
+    "name": "demo",
+    "repo": [
+      {
+        "cipher": "aes-256-cbc",
+        "key": 1,
+        "status": { "code": 0, "message": "ok" }
+      }
+    ],
+    "status": { "code": 0, "lock": { "backup": { "held": false }, "restore": { "held": false } }, "message": "ok" }
+  }
+]
+```
+
+### Key JSON fields
+
+| Field | Description |
+|---|---|
+| `status.code` | `0` = ok, non-zero = error |
+| `status.message` | Human-readable status (`ok`, `no valid backups`, etc.) |
+| `backup[-1].timestamp.stop` | Unix timestamp of when the last backup completed |
+| `backup[-1].type` | Backup type: `full`, `diff`, or `incr` |
+| `backup[-1].info.size` | Uncompressed database size in bytes |
+| `backup[-1].info.repository.size` | Compressed/encrypted size in repository |
+| `archive[-1].max` | Most recent WAL segment in the archive |
+| `archive[-1].min` | Oldest WAL segment in the archive |
+| `status.lock.backup.held` | Whether a backup or expire is currently running |
+
+## Integration with monitoring systems
+
+### Using jq for shell scripting
+
+`jq` is a lightweight tool for querying JSON on the command line.
+
+Get the stop timestamp of the last backup:
+
+```bash
+pgbackrest --output=json --stanza=demo info | \
+  jq '.[0].backup[-1].timestamp.stop'
+```
+
+Get the most recently archived WAL segment:
+
+```bash
+pgbackrest --output=json --stanza=demo info | \
+  jq '.[0].archive[-1].max'
+```
+
+Check overall stanza status:
+
+```bash
+pgbackrest --output=json --stanza=demo info | \
+  jq '.[0].status.message'
+```
+
+<Note>
+  `jq` may round large integers such as PostgreSQL system identifiers. Validate your queries carefully when extracting large numeric fields.
+</Note>
+
+### Loading info into PostgreSQL
+
+PostgreSQL's `COPY` command can load pgBackRest JSON output into a table for real-time monitoring queries. This allows monitoring through existing PostgreSQL tooling and alerts.
+
+```sql
+-- Create a function that loads pgBackRest info
+CREATE OR REPLACE FUNCTION monitor.pgbackrest_info()
+RETURNS SETOF json AS $$
+  SELECT row_to_json(r) FROM (
+    SELECT * FROM json_array_elements(
+      (SELECT pg_catalog.convert_from(
+        pg_catalog.lo_from_bytea(0,
+          pg_catalog.lo_export(
+            pg_catalog.lo_from_bytea(0, pg_read_binary_file('/tmp/pgbackrest_info.json')),
+            '/tmp/pgbackrest_info.json'
+          )
+        ), 'UTF8'
+      ))::json
+    )
+  ) r;
+$$ LANGUAGE sql;
+```
+
+A simpler approach uses `COPY FROM PROGRAM`:
+
+```sql
+CREATE TABLE IF NOT EXISTS monitor.pgbackrest_info (data jsonb);
+
+COPY monitor.pgbackrest_info FROM PROGRAM
+  'pgbackrest --output=json --stanza=demo info';
+
+-- Query last backup time
+SELECT (data -> 'backup' -> -1 -> 'timestamp' ->> 'stop')::bigint AS last_backup_stop
+FROM monitor.pgbackrest_info;
+```
+
+### Alerting thresholds
+
+Common metrics to alert on:
+
+| Metric | How to extract | Recommended alert |
+|---|---|---|
+| Last backup age | `backup[-1].timestamp.stop` | Alert if backup is older than RPO window (e.g., 25 hours) |
+| Stanza status | `status.code` | Alert if not `0` |
+| Archive gap | `archive[-1].max` vs current WAL | Alert if archive falls behind by more than N segments |
+| Backup size growth | `backup[-1].info.size` | Alert on unexpected size changes |
+
+## Validating configuration with check
+
+The `check` command validates that archiving and backup configuration is working correctly by archiving a WAL segment and confirming it can be read back:
+
+```bash
+pgbackrest --stanza=demo --log-level-console=info check
+```
+
+Successful output:
+
+```
+INFO: check command begin ...
+INFO: check repo1 configuration (primary)
+INFO: check repo1 archive for WAL (primary)
+INFO: WAL segment 000000010000000000000010 successfully archived to '...' and retrieved
+INFO: check command end: completed successfully
+```
+
+Run `check` after any configuration change (new repository, changed options, certificate rotation) to confirm everything works before the next backup window.
+
+## Verifying backup integrity with verify
+
+The `verify` command validates that every file in the repository is present and has a correct checksum. It checks:
+
+- Archive info and backup info files
+- All WAL segments in the archive (checksum validation)
+- All data files in every backup (checksum validation)
+- Manifest files for each backup
+
+```bash
+pgbackrest --stanza=demo verify
+```
+
+<Warning>
+  The `verify` command can take a significant amount of time on large repositories because it reads every file. Consider running it during off-peak hours.
+</Warning>
+
+### What verify reports
+
+```
+INFO: verify command begin ...
+INFO: verify repo1 archive
+INFO: verify repo1 backup
+INFO: verify command end: completed successfully
+```
+
+If any files fail verification:
+
+```
+ERROR: [028]: 1 invalid file(s) found in the repository
+       pg_data/base/16384/1259: invalid checksum
+```
+
+Possible reasons for verification failure:
+
+| Status | Meaning |
+|---|---|
+| Invalid checksum | File was corrupted in the repository |
+| Missing file | File was deleted or never transferred correctly |
+| Backup in progress | The backup is still running; verify will skip it |
+| Missing manifest | The backup may have been partially expired |
+
+## Log files
+
+pgBackRest writes log files to `/var/log/pgbackrest/` by default (configurable with `log-path`).
+
+### Log levels
+
+| Level | Description |
+|---|---|
+| `off` | No logging |
+| `error` | Errors only |
+| `warn` | Warnings and errors |
+| `info` | General information (default for file logging) |
+| `detail` | Detailed operation information |
+| `debug` | Debug information |
+| `trace` | Very verbose; use only for troubleshooting |
+
+### Configuration
+
+```ini
+[global]
+log-path=/var/log/pgbackrest
+log-level-file=info
+log-level-console=warn
+```
+
+For troubleshooting, temporarily increase the level:
+
+```bash
+pgbackrest --stanza=demo --log-level-console=detail backup
+```
+
+### Log file naming
+
+Log files are named by command and stanza:
+
+```
+/var/log/pgbackrest/demo-backup.log
+/var/log/pgbackrest/demo-archive-push.log
+/var/log/pgbackrest/demo-restore.log
+/var/log/pgbackrest/demo-expire.log
+```
+
+Each log entry includes a timestamp, process ID, log level, and message. Review log files after backup failures or unexpected behavior to identify the root cause.
+
+## Quick-reference monitoring commands
+
+```bash
+# Text status of all stanzas
+pgbackrest info
+
+# JSON status for scripting
+pgbackrest --output=json info
+
+# Validate configuration and archiving
+pgbackrest --stanza=demo check
+
+# Validate all repository files
+pgbackrest --stanza=demo verify
+
+# Status of a specific stanza only
+pgbackrest --stanza=demo info
+```

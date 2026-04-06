@@ -1,0 +1,138 @@
+---
+title: "Encryption"
+description: "Configure AES-256-CBC encryption for pgBackRest repositories to protect backup files and WAL archives at rest."
+---
+
+pgBackRest encrypts the repository using a user-provided passphrase, preventing unauthorized access to data stored within it. Encryption is performed **client-side**: even if the repository is stored on a cloud object store (S3, Azure, GCS) that provides its own server-side encryption, pgBackRest always encrypts data before it leaves the host.
+
+Encryption covers every file in the repository, including:
+- All backup data files
+- WAL archive segments
+- Info and manifest files
+
+## How it works
+
+pgBackRest uses **AES-256-CBC** (Advanced Encryption Standard, 256-bit key, CBC mode). The cipher passphrase you provide is used to derive the encryption key. Without the exact passphrase, the repository cannot be decrypted or read.
+
+<Warning>
+  Once a repository is created with encryption settings, those settings **cannot be changed**. Store your passphrase securely — losing it means losing access to all backups in that repository.
+</Warning>
+
+## Configuration
+
+Set two options in the `[global]` section of `/etc/pgbackrest/pgbackrest.conf`:
+
+| Option | Value | Description |
+|---|---|---|
+| `repo1-cipher-type` | `aes-256-cbc` | Encryption algorithm. This is the only supported cipher type. |
+| `repo1-cipher-pass` | passphrase string | The passphrase used to encrypt/decrypt all repository files. |
+
+```ini
+[global]
+repo1-path=/var/lib/pgbackrest
+repo1-cipher-type=aes-256-cbc
+repo1-cipher-pass=zWaf6XtpjIVZC5444yXB+cgFDFl7MxGlgkZSaoPvTGirhPygu4jOKOXf9LO4vjfO
+
+[demo]
+pg1-path=/var/lib/postgresql/16/main
+```
+
+## Generating a strong passphrase
+
+Use `openssl` to generate a cryptographically random passphrase:
+
+```bash
+openssl rand -base64 48
+```
+
+This produces a 64-character base64 string (48 random bytes). Use the full output as your `repo1-cipher-pass` value.
+
+<Tip>
+  A longer, randomly generated passphrase provides more security than a human-chosen phrase. Always use `openssl rand` or an equivalent tool rather than choosing a passphrase manually.
+</Tip>
+
+## Key management best practices
+
+<CardGroup cols={2}>
+  <Card title="Store the passphrase securely" icon="lock">
+    Keep your passphrase in a secrets manager (HashiCorp Vault, AWS Secrets Manager, etc.) or a securely backed-up password manager. Never store it only on the same host as the repository.
+  </Card>
+  <Card title="Restrict file permissions" icon="shield">
+    The pgbackrest.conf file containing the passphrase should be readable only by the `postgres` user and root. Use `chmod 640` and `chown postgres:postgres`.
+  </Card>
+  <Card title="Rotate carefully" icon="rotate">
+    Changing the passphrase requires re-creating the repository from scratch because encryption settings cannot be changed after initialization. Plan key rotation as a repository migration.
+  </Card>
+  <Card title="Test decryption regularly" icon="check">
+    Include restore tests in your backup validation process. A successful `pgbackrest verify` confirms that pgBackRest can read and decrypt all repository files.
+  </Card>
+</CardGroup>
+
+## Initializing an encrypted repository
+
+After adding the cipher options to the configuration, create and verify the stanza as normal. pgBackRest will initialize the repository with encryption automatically.
+
+<Steps>
+  <Step title="Add cipher options to pgbackrest.conf">
+    ```ini
+    [global]
+    repo1-path=/var/lib/pgbackrest
+    repo1-cipher-type=aes-256-cbc
+    repo1-cipher-pass=<your-generated-passphrase>
+    ```
+  </Step>
+
+  <Step title="Create the stanza">
+    ```bash
+    pgbackrest --stanza=demo --log-level-console=info stanza-create
+    ```
+  </Step>
+
+  <Step title="Verify the configuration">
+    The `check` command archives a WAL segment and confirms it can be read back, validating that encryption is working end-to-end:
+
+    ```bash
+    pgbackrest --stanza=demo --log-level-console=info check
+    ```
+  </Step>
+
+  <Step title="Perform an initial backup">
+    ```bash
+    pgbackrest --stanza=demo --type=full backup
+    ```
+  </Step>
+</Steps>
+
+## Multi-repository encryption
+
+Each repository is configured and encrypted independently. You can use different passphrases or have some repositories encrypted while others are not:
+
+```ini
+[global]
+# Encrypted primary repository (local)
+repo1-path=/var/lib/pgbackrest
+repo1-cipher-type=aes-256-cbc
+repo1-cipher-pass=<passphrase-for-repo1>
+
+# Encrypted secondary repository (S3)
+repo2-type=s3
+repo2-path=/pgbackrest
+repo2-s3-bucket=my-backup-bucket
+repo2-s3-region=us-east-1
+repo2-cipher-type=aes-256-cbc
+repo2-cipher-pass=<different-passphrase-for-repo2>
+```
+
+<Note>
+  Even when using a cloud provider that offers server-side encryption (SSE-S3, SSE-KMS), configuring `repo-cipher-type` adds a second layer of client-side encryption that the cloud provider cannot read.
+</Note>
+
+## Verifying encrypted backups
+
+Use `pgbackrest verify` to check that all files in the repository can be read and decrypted correctly:
+
+```bash
+pgbackrest --stanza=demo verify
+```
+
+If the passphrase is incorrect or a file is corrupted, the verify command will report errors for each affected file.

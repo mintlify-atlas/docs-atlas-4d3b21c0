@@ -1,0 +1,238 @@
+---
+title: "General Options"
+description: "Reference for pgBackRest general configuration options including stanza, parallelism, compression, paths, and PostgreSQL connection settings."
+---
+
+General options control core behavior shared across multiple commands. Most options belong to the `[global]` section of the configuration file, though they can be scoped to specific stanzas or commands as needed.
+
+See [Configuration](/reference/configuration) for an overview of the configuration file format and option precedence rules.
+
+## Stanza and config
+
+<ParamField body="stanza" type="string">
+  The name of the stanza (database cluster configuration). A stanza defines the connection between a PostgreSQL cluster and its backup repository. Required for most commands.
+
+  Stanza names may contain alphanumeric characters and hyphens. The name appears in log filenames and as a subdirectory within the repository.
+
+  ```ini
+  [global]
+  stanza=prod
+  ```
+
+  May also be passed on the command line: `--stanza=prod`.
+</ParamField>
+
+<ParamField body="config" type="string" default="/etc/pgbackrest/pgbackrest.conf">
+  Path to the pgBackRest configuration file. Command-line only — cannot be set inside a config file.
+
+  ```bash
+  pgbackrest --config=/opt/pgbackrest/custom.conf --stanza=prod backup
+  ```
+</ParamField>
+
+<ParamField body="config-include-path" type="string" default="/etc/pgbackrest/conf.d">
+  Directory containing additional `*.conf` files to load after the main config file. Files are loaded in alphabetical order. Command-line only.
+
+  ```bash
+  pgbackrest --config-include-path=/opt/pgbackrest/conf.d --stanza=prod backup
+  ```
+</ParamField>
+
+<ParamField body="config-path" type="string" default="/etc/pgbackrest">
+  Base path override for the default config file location and default include path. Command-line only. Has no effect if `--config` and `--config-include-path` are both specified explicitly.
+</ParamField>
+
+## Parallelism
+
+<ParamField body="process-max" type="integer" default="1">
+  Number of parallel processes to use for commands. Increasing this value significantly improves backup and restore throughput, especially with remote repositories.
+
+  Valid range: 1–999. The optimal value depends on available CPU cores, I/O bandwidth, and whether the repository is local or remote.
+
+  ```ini
+  [global]
+  process-max=4
+  ```
+
+  <Tip>
+    The default of `1` is almost never optimal. For backups to local storage, set this to the number of available CPU cores minus one. For remote repositories (S3, SFTP, etc.), higher values (8–16) often provide better throughput.
+  </Tip>
+</ParamField>
+
+## Compression
+
+<ParamField body="compress-type" type="string" default="gz">
+  Compression algorithm used for backup files and WAL segments sent to the repository. Accepted values:
+
+  | Value | Algorithm | Notes |
+  |---|---|---|
+  | `none` | No compression | Fastest; use when storage is pre-compressed or speed is critical |
+  | `gz` | Gzip | Default; broad compatibility |
+  | `bz2` | Bzip2 | High compression ratio; slower than gz |
+  | `lz4` | LZ4 | Very fast with reasonable compression; good for high-throughput |
+  | `zst` | Zstandard | Recommended; fast and compresses similarly to gz |
+
+  ```ini
+  [global]
+  compress-type=zst
+  ```
+
+  <Tip>
+    `zst` (Zstandard) is recommended for most deployments. It provides compression ratios comparable to `gz` while being significantly faster, which reduces backup and restore times.
+  </Tip>
+</ParamField>
+
+<ParamField body="compress-level" type="integer">
+  Compression level for the selected algorithm. Only valid when `compress-type` is not `none`.
+
+  Algorithm-specific ranges and defaults:
+
+  | Algorithm | Default | Range |
+  |---|---|---|
+  | `gz` | 6 | -1–9 |
+  | `bz2` | 9 | 1–9 |
+  | `lz4` | 1 | -5–12 |
+  | `zst` | 3 | -7–22 |
+
+  ```ini
+  [global:archive-push]
+  # Lower compression for WAL to reduce archive latency
+  compress-level=3
+  ```
+</ParamField>
+
+## Backup options
+
+<ParamField body="start-fast" type="boolean" default="n">
+  Force an immediate checkpoint at the start of a backup rather than waiting for the next scheduled checkpoint. Applies to the `backup` command.
+
+  ```ini
+  [global]
+  start-fast=y
+  ```
+
+  <Tip>
+    Enabling `start-fast` is recommended for most production deployments. Waiting for a scheduled checkpoint can introduce significant delays before the backup begins, especially on clusters with long `checkpoint_timeout` settings. An additional checkpoint has minimal performance impact when backups run once per day.
+  </Tip>
+</ParamField>
+
+<ParamField body="stop-auto" type="boolean" default="n">
+  Automatically stop a previous backup if the backup process is no longer running. Applies to the `backup` command.
+
+  When enabled, pgBackRest checks whether the process that created the in-progress backup is still alive. If not, the backup is stopped before the new backup begins.
+</ParamField>
+
+## Asynchronous archiving
+
+<ParamField body="archive-async" type="boolean" default="n">
+  Enable asynchronous operation for both `archive-push` and `archive-get`. When enabled, WAL segments are queued and transferred in batches by a background process, which significantly increases archiving throughput.
+
+  Requires a valid `spool-path` to be configured and accessible.
+
+  ```ini
+  [global]
+  archive-async=y
+  spool-path=/var/spool/pgbackrest
+  process-max=4
+  ```
+
+  <Note>
+    Asynchronous archiving is not enabled by default because it requires the spool path to be created. See the asynchronous archiving guide for detailed setup instructions.
+  </Note>
+</ParamField>
+
+<ParamField body="spool-path" type="string" default="/var/spool/pgbackrest">
+  Directory used to queue WAL segments for asynchronous archiving. Only required when `archive-async=y`. The directory must be accessible by the pgBackRest user and exist on the same host as the PostgreSQL cluster.
+
+  ```ini
+  [global]
+  spool-path=/var/spool/pgbackrest
+  ```
+</ParamField>
+
+## Lock path
+
+<ParamField body="lock-path" type="string" default="/tmp/pgbackrest">
+  Directory where pgBackRest stores lock files to prevent conflicting operations (e.g. two simultaneous backups of the same stanza).
+
+  ```ini
+  [global]
+  lock-path=/tmp/pgbackrest
+  ```
+</ParamField>
+
+## PostgreSQL cluster options
+
+PostgreSQL options are indexed (`pg1-*` through `pg8-*`) to support configurations with multiple PostgreSQL clusters or primary/standby pairs. At least `pg1-path` is required.
+
+<ParamField body="pg1-path" type="string">
+  Absolute path to the PostgreSQL data directory (`PGDATA`). Required for most commands. Must exactly match the value of `data_directory` as reported by PostgreSQL.
+
+  ```ini
+  [prod]
+  pg1-path=/var/lib/postgresql/16/main
+  ```
+
+  <Warning>
+    The path supplied here is compared against the actual `data_directory` reported by the running PostgreSQL instance during backups. A mismatch will cause the backup to fail.
+  </Warning>
+</ParamField>
+
+<ParamField body="pg2-path" type="string">
+  Path to a second PostgreSQL data directory. Used when configuring backup from a standby or when multiple clusters share a repository host. Supports up to `pg8-path`.
+</ParamField>
+
+<ParamField body="pg1-host" type="string">
+  Hostname or IP address of the PostgreSQL host when pgBackRest runs on a separate repository host. When set, pgBackRest connects to the remote host via SSH or TLS to access the PostgreSQL cluster.
+
+  ```ini
+  [prod]
+  pg1-path=/var/lib/postgresql/16/main
+  pg1-host=db1.example.com
+  pg1-host-user=postgres
+  ```
+</ParamField>
+
+<ParamField body="pg2-host" type="string">
+  Hostname for a second PostgreSQL host. Used in standby backup configurations. Supports up to `pg8-host`.
+</ParamField>
+
+<ParamField body="pg1-port" type="integer" default="5432">
+  TCP port the PostgreSQL instance listens on.
+
+  ```ini
+  [prod]
+  pg1-path=/var/lib/postgresql/16/main
+  pg1-port=5433
+  ```
+</ParamField>
+
+<ParamField body="pg1-user" type="string" default="postgres">
+  PostgreSQL superuser account pgBackRest uses to connect to the database. The user must have superuser or `pg_checkpoint` and `pg_read_all_settings` privileges.
+</ParamField>
+
+<ParamField body="pg1-database" type="string" default="postgres">
+  Catalog database pgBackRest connects to for backup operations. Changing this is rarely necessary.
+</ParamField>
+
+## Example: multi-host configuration
+
+```ini
+[global]
+repo1-path=/var/lib/pgbackrest
+repo1-retention-full=2
+process-max=4
+compress-type=zst
+start-fast=y
+log-level-console=info
+log-level-file=detail
+
+[prod]
+# Primary
+pg1-path=/var/lib/postgresql/16/main
+pg1-host=db1.example.com
+
+# Standby (for backup-standby)
+pg2-path=/var/lib/postgresql/16/main
+pg2-host=db2.example.com
+```

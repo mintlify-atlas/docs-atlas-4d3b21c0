@@ -1,0 +1,174 @@
+---
+title: "Backup retention"
+description: "Configure how long pgBackRest retains full, differential, and WAL archive backups, and how to expire them manually."
+---
+
+pgBackRest expires backups based on retention options. Generally it is best to retain as many backups as possible to provide a greater window for [Point-in-Time Recovery](/guides/pitr), but practical concerns such as disk space must also be considered.
+
+Expiration runs automatically after every successful backup (`expire-auto=y` is the default). It can also be triggered manually at any time with the `expire` command.
+
+<Warning>
+  Disabling `expire-auto` will cause pgBackRest to retain all backups and archives indefinitely. You must then run `pgbackrest expire` on a regular schedule to prevent the repository from running out of space.
+</Warning>
+
+## Full backup retention
+
+`repo1-retention-full` controls how many full backups are kept. The `repo1-retention-full-type` option determines whether the value is interpreted as a **count** (default) or a number of **days**.
+
+### Count-based retention
+
+When `repo1-retention-full-type=count` (the default), a new full backup must be completed before the oldest one is expired. If `repo1-retention-full=2`, there will be three full backups stored before the oldest is expired.
+
+```ini
+[global]
+repo1-retention-full=2
+```
+
+### Time-based retention
+
+When `repo1-retention-full-type=time`, `repo1-retention-full` represents days. There must be at least one full backup that is at least that many days old before expiration can occur. For example, with `repo1-retention-full=20`, there must be one full backup at least 20 days old before an older backup is expired.
+
+```ini
+[global]
+repo1-retention-full-type=time
+repo1-retention-full=20
+```
+
+<Note>
+  Archived WAL segments older than the oldest retained full backup are automatically expired, because WAL segments generated before a backup cannot be used to recover that backup.
+</Note>
+
+## Differential backup retention
+
+`repo1-retention-diff` sets the number of differential backups to keep. Full backups count as differential backups for the purpose of this calculation.
+
+For example, with `repo1-retention-diff=1`, two differentials must be performed before the first is expired. Incremental backups that depend on an expired differential are also expired.
+
+```ini
+[global]
+repo1-retention-full=2
+repo1-retention-diff=1
+```
+
+<Tip>
+  A rolling set of differentials (e.g., one per day for the past week) allows quick restores to recent points-in-time while reducing overall space consumption.
+</Tip>
+
+**Expiration cascade:** When a full backup is expired, all differentials and incrementals that depend on it are also expired as a set. The log will include `expire full backup set` or `expire diff backup set` to indicate this.
+
+## Archive retention
+
+By default, pgBackRest expires WAL automatically when backups are expired. The default archive retention type is `full`, meaning WAL is retained for as many full backups as `repo1-retention-full` specifies.
+
+For more aggressive archive expiration, use `repo1-retention-archive-type` and `repo1-retention-archive`:
+
+| Option | Values | Description |
+|---|---|---|
+| `repo1-retention-archive-type` | `full` (default), `diff`, `incr` | Which backup type determines archive retention boundaries |
+| `repo1-retention-archive` | integer | Number of backups of the specified type whose archives to retain |
+
+```ini
+[global]
+repo1-retention-full=2
+repo1-retention-diff=2
+repo1-retention-archive-type=diff
+repo1-retention-archive=1
+```
+
+With this configuration, only the WAL needed to make the most recent differential backup consistent is retained for PITR. WAL between differentials is removed.
+
+<Warning>
+  Aggressive archive expiration negates the ability to perform PITR from backups with expired WAL. Expiring archive will never remove WAL segments required to make a backup consistent, but it will remove WAL needed for PITR between backups.
+</Warning>
+
+## Automatic expiration
+
+By default, `expire-auto=y` causes expiration to run automatically after every successful backup. No separate cron job is required.
+
+To disable automatic expiration (not recommended):
+
+```ini
+[global]
+expire-auto=n
+```
+
+When disabled, you must run expiration manually on a regular schedule or the repository will grow without bound.
+
+## Manual expiration
+
+### Expire all eligible backups
+
+Run the `expire` command at any time to apply retention rules immediately:
+
+```bash
+pgbackrest expire --stanza=demo
+```
+
+### Preview without expiring
+
+Use `--dry-run` to see what would be expired without actually removing anything:
+
+```bash
+pgbackrest expire --stanza=demo --dry-run
+```
+
+### Expire a specific backup set
+
+Use `--set` to expire a specific backup and all its dependents, regardless of retention rules:
+
+```bash
+pgbackrest expire --stanza=demo --set=20240115-120000F
+```
+
+This will expire the named backup and any differentials or incrementals that depend on it.
+
+<Warning>
+  You cannot expire the latest full backup unless another full backup for the same database exists in the repository. Doing so would leave no recoverable backup.
+</Warning>
+
+If expiring the latest backup, pgBackRest will warn that PITR capability may be affected, especially if non-default archive retention settings have created gaps in the WAL stream.
+
+### Expire with override options
+
+Archive retention options can be passed on the command line to override config file values for a single run:
+
+```bash
+pgbackrest expire --stanza=demo \
+  --repo1-retention-archive-type=diff \
+  --repo1-retention-archive=1
+```
+
+## How expiration works
+
+<AccordionGroup>
+  <Accordion title="Full backup expiration">
+    pgBackRest collects all full backups in ascending order (oldest first). If the count exceeds `repo1-retention-full`, it expires each excess full backup together with all its dependents (differentials and incrementals), sorting from newest to oldest within the set so that if the process is interrupted, remaining backups are still consistent.
+  </Accordion>
+
+  <Accordion title="Differential backup expiration">
+    Full backups are treated as differentials for counting purposes. With `repo1-retention-diff=2`, the two most recent entries in the combined full+differential list are kept. Only actual differential backups in the expired portion are removed — full backups in the list are skipped during differential expiration.
+  </Accordion>
+
+  <Accordion title="Archive expiration">
+    After backup expiration, pgBackRest determines the oldest retained backup based on `repo1-retention-archive-type` and `repo1-retention-archive`. WAL segments older than the start of that backup are removed. WAL segments required to make any retained backup consistent are always preserved.
+  </Accordion>
+
+  <Accordion title="Incremental backup expiration">
+    Incremental backups have no independent retention setting. They are always expired together with the full or differential backup they depend on.
+  </Accordion>
+</AccordionGroup>
+
+## Complete configuration example
+
+```ini
+[global]
+repo1-path=/var/lib/pgbackrest
+repo1-retention-full=2
+repo1-retention-diff=3
+repo1-retention-archive-type=diff
+repo1-retention-archive=3
+expire-auto=y
+
+[demo]
+pg1-path=/var/lib/postgresql/16/main
+```

@@ -1,0 +1,174 @@
+---
+title: "info"
+description: "Display backup and WAL archive information for one or all stanzas in the repository."
+---
+
+The `info` command outputs a summary of all backups and WAL archive ranges stored in the repository. When `--stanza` is omitted, it reports on every stanza that exists in the repository. The output is available in human-readable text format or machine-readable JSON.
+
+## Synopsis
+
+```bash
+pgbackrest [options] [--stanza=<stanza>] info
+```
+
+## Options
+
+<ParamField query="--stanza" type="string">
+  Limit output to a single stanza. When omitted, all stanzas in the repository are listed.
+</ParamField>
+
+<ParamField query="--output" type="string" default="text">
+  Output format. Accepted values:
+  - `text` — Human-readable summary.
+  - `json` — Machine-readable JSON array.
+</ParamField>
+
+## Examples
+
+Show information for all stanzas (text):
+
+```bash
+pgbackrest info
+```
+
+Show information for a single stanza:
+
+```bash
+pgbackrest --stanza=main info
+```
+
+Output as JSON (useful for monitoring scripts):
+
+```bash
+pgbackrest --stanza=main --output=json info
+```
+
+Parse JSON output with `jq` to extract the latest backup timestamp:
+
+```bash
+pgbackrest --stanza=main --output=json info | \
+  jq '.[0].backup[-1].timestamp.stop'
+```
+
+## Text output example
+
+```text
+stanza: main
+    status: ok
+    cipher: none
+
+    db (current)
+        wal archive min/max (17): 000000010000000000000001/00000001000000000000000A
+
+        full backup: 20240115-090000F
+            timestamp start/stop: 2024-01-15 09:00:00+00 / 2024-01-15 09:05:32+00
+            wal start/stop: 000000010000000000000001 / 000000010000000000000002
+            database size: 421.7MB, database backup size: 421.7MB
+            repo1: backup set size: 55.3MB, backup size: 55.3MB
+
+        incr backup: 20240115-090000F_20240115-120000I
+            timestamp start/stop: 2024-01-15 12:00:00+00 / 2024-01-15 12:00:45+00
+            wal start/stop: 000000010000000000000008 / 000000010000000000000009
+            database size: 422.1MB, database backup size: 1.2MB
+            repo1: backup set size: 55.4MB, backup size: 256.1KB
+            backup reference list: 20240115-090000F
+```
+
+## JSON output structure
+
+The `--output=json` format returns an array of stanza objects. Each stanza contains backup entries and archive ranges:
+
+```json
+[
+  {
+    "name": "main",
+    "status": {
+      "code": 0,
+      "message": "ok",
+      "lock": {
+        "backup": { "held": false },
+        "restore": { "held": false }
+      }
+    },
+    "cipher": "none",
+    "db": [
+      {
+        "id": 1,
+        "system-id": 7234567890123456789,
+        "version": "17"
+      }
+    ],
+    "backup": [
+      {
+        "label": "20240115-090000F",
+        "type": "full",
+        "prior": null,
+        "timestamp": {
+          "start": 1705312800,
+          "stop": 1705313132
+        },
+        "lsn": {
+          "start": "0/1000028",
+          "stop": "0/2000000"
+        },
+        "info": {
+          "size": 442106880,
+          "delta": 442106880,
+          "repository": {
+            "size": 57984614,
+            "delta": 57984614
+          }
+        },
+        "database": {
+          "id": 1,
+          "repo-key": 1
+        },
+        "error": false
+      }
+    ],
+    "archive": [
+      {
+        "id": "17-1",
+        "database": { "id": 1, "repo-key": 1 },
+        "min": "000000010000000000000001",
+        "max": "00000001000000000000000A"
+      }
+    ],
+    "repo": [
+      {
+        "key": 1,
+        "status": { "code": 0, "message": "ok" },
+        "cipher": "none"
+      }
+    ]
+  }
+]
+```
+
+### Key JSON fields
+
+| Field | Description |
+|---|---|
+| `name` | Stanza name |
+| `status.code` | `0` = ok, non-zero = error |
+| `status.lock.backup.held` | `true` if a backup is currently running |
+| `backup[].label` | Backup identifier (also the directory name in the repository) |
+| `backup[].type` | `full`, `diff`, or `incr` |
+| `backup[].timestamp.start` / `.stop` | Unix timestamps for backup start and stop |
+| `backup[].info.size` | Uncompressed database size in bytes |
+| `backup[].info.repository.size` | Compressed size in the repository |
+| `backup[].error` | `true` if the backup contains page checksum errors |
+| `archive[].min` / `.max` | Oldest and newest WAL segments in the archive for this database generation |
+
+## Monitoring
+
+The JSON output is designed for use in monitoring pipelines. A backup is considered current if `backup[-1].timestamp.stop` is recent enough for your RPO requirement:
+
+```bash
+pgbackrest --stanza=main --output=json info | \
+  jq '.[0].backup[-1].timestamp.stop'
+```
+
+<Tip>
+  Use `--output=json` in scripts to check backup age or WAL archive coverage without parsing text output.
+</Tip>

@@ -1,0 +1,177 @@
+---
+title: "Repositories"
+description: "Understand how pgBackRest repositories work and how to configure local POSIX, cloud object store, and remote storage backends."
+---
+
+A **repository** is where pgBackRest stores all backup files and WAL archives. Every stanza writes its data into the repository under two top-level subdirectories:
+
+- `backup/` — full, differential, and incremental backup sets
+- `archive/` — WAL segments pushed by `archive-push`
+
+The repository path itself (e.g. `/var/lib/pgbackrest`) is set with `repo1-path`. The path must exist and be writable by the pgBackRest process user before running `stanza-create`.
+
+## Supported storage types
+
+<CardGroup cols={2}>
+  <Card title="POSIX / NFS" icon="hard-drive" href="/guides/repositories#posix">
+    Local filesystem or network-mounted path. The simplest setup — no credentials required.
+  </Card>
+  <Card title="Amazon S3" icon="cloud" href="/guides/s3">
+    Store backups in any S3-compatible object store including AWS S3 and MinIO.
+  </Card>
+  <Card title="Azure Blob Storage" icon="cloud" href="/guides/azure">
+    Store backups in Microsoft Azure containers using shared key, SAS, or managed identity auth.
+  </Card>
+  <Card title="Google Cloud Storage" icon="cloud" href="/guides/gcs">
+    Store backups in GCS buckets using a service account key or automatic GCE instance auth.
+  </Card>
+  <Card title="SFTP" icon="server" href="/guides/repositories#sftp">
+    Store backups on a remote host over SSH using key-based authentication.
+  </Card>
+  <Card title="CIFS / SMB" icon="folder" href="/guides/repositories#cifs">
+    Store backups on Windows-compatible network shares mounted as POSIX paths.
+  </Card>
+</CardGroup>
+
+## Configuring a local POSIX repository
+
+The local POSIX backend (`repo1-type=posix`) is the default. Use it for direct-attached disks, NFS mounts, or any path accessible as a normal filesystem.
+
+<Steps>
+  <Step title="Create the repository directory">
+    The directory must be owned by the system user that runs pgBackRest (typically `postgres`).
+
+    ```bash
+    sudo mkdir -p /var/lib/pgbackrest
+    sudo chown postgres:postgres /var/lib/pgbackrest
+    sudo chmod 750 /var/lib/pgbackrest
+    ```
+  </Step>
+
+  <Step title="Set repo1-path in pgbackrest.conf">
+    ```ini
+    [global]
+    repo1-path=/var/lib/pgbackrest
+
+    [demo]
+    pg1-path=/var/lib/postgresql/14/main
+    ```
+
+    Because `posix` is the default type, `repo1-type=posix` is optional but can be stated explicitly for clarity.
+  </Step>
+
+  <Step title="Create the stanza">
+    ```bash
+    pgbackrest --stanza=demo stanza-create
+    ```
+
+    This initialises the `backup/` and `archive/` directories inside the repository path.
+  </Step>
+</Steps>
+
+## Repository path structure
+
+After `stanza-create` the repository looks like this:
+
+```
+/var/lib/pgbackrest/
+└── backup/
+│   └── demo/
+│       ├── backup.info
+│       └── 20240101-120000F/       ← full backup label
+│           ├── backup.manifest
+│           └── pg_data/
+└── archive/
+    └── demo/
+        └── 14-1/
+            └── 0000000100000000/   ← WAL segment directory
+                └── 000000010000000000000001.gz
+```
+
+pgBackRest never places files outside the configured `repo1-path`, so multiple stanzas on the same repository simply add sibling directories under `backup/` and `archive/`.
+
+## Multiple repositories
+
+pgBackRest supports up to **four** simultaneous repositories, indexed `repo1` through `repo4`. Each repo can use a different storage type. A common pattern is a fast local repo for restores and a cloud repo for off-site redundancy.
+
+```ini
+[global]
+# Local repository for fast restores
+repo1-type=posix
+repo1-path=/var/lib/pgbackrest
+
+# S3 repository for off-site redundancy
+repo2-type=s3
+repo2-path=/demo
+repo2-s3-bucket=my-backup-bucket
+repo2-s3-endpoint=s3.amazonaws.com
+repo2-s3-region=us-east-1
+repo2-s3-key=<access-key>
+repo2-s3-key-secret=<secret-key>
+```
+
+<Note>
+`archive-push` writes WAL to **all** configured repositories. If one repository is unreachable, WAL continues to flow to the others — but enable `archive-async=y` to prevent the unreachable repo from stalling the archive queue.
+</Note>
+
+Commands like `stanza-create` and `stanza-upgrade` operate on all repositories automatically. Commands like `backup` and `restore` default to `repo1`; use `--repo=2` to target a specific repository.
+
+## Repository encryption
+
+pgBackRest performs **client-side encryption** before writing any data to the repository. Encryption is independent of the storage backend — it works the same whether the repo is on a local disk or in S3.
+
+The only supported cipher is `aes-256-cbc`.
+
+```ini
+[global]
+repo1-path=/var/lib/pgbackrest
+repo1-cipher-type=aes-256-cbc
+repo1-cipher-pass=<strong-random-passphrase>
+```
+
+<Warning>
+Generate the passphrase with a cryptographically secure source, for example `openssl rand -base64 48`. Once a stanza is created the cipher type and passphrase **cannot be changed** without recreating the stanza.
+</Warning>
+
+Encryption settings are per-repository, so `repo1-cipher-type` and `repo2-cipher-type` can differ independently.
+
+## SFTP repositories
+
+Set `repo1-type=sftp` to store the repository on a remote host over SSH. pgBackRest uses libssh2 and requires key-based authentication.
+
+```ini
+[global]
+repo1-type=sftp
+repo1-path=/backup/pgbackrest
+repo1-sftp-host=backup-server.example.com
+repo1-sftp-host-user=pgbackrest
+repo1-sftp-host-key-hash-type=sha1
+repo1-sftp-private-key-file=/var/lib/postgresql/.ssh/id_rsa_sftp
+repo1-sftp-public-key-file=/var/lib/postgresql/.ssh/id_rsa_sftp.pub
+# Parallelise transfers to compensate for SFTP latency
+process-max=4
+```
+
+<Note>
+`repo1-sftp-public-key-file` is optional when libssh2 is compiled against OpenSSH.
+</Note>
+
+Before running pgBackRest, add the SFTP server's host key to the known hosts file to satisfy strict host key checking (the default):
+
+```bash
+ssh-keyscan -H backup-server.example.com >> ~/.ssh/known_hosts
+```
+
+## CIFS / SMB repositories
+
+CIFS shares are mounted as a standard POSIX path on Linux. Mount the share, then configure pgBackRest exactly as you would a local POSIX repository:
+
+```ini
+[global]
+repo1-type=posix
+repo1-path=/mnt/pgbackrest-share
+```
+
+<Tip>
+Ensure the mount uses `uid` and `gid` mount options that match the `postgres` user so that pgBackRest can write to the share without permission errors.
+</Tip>

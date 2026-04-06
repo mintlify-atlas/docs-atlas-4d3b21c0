@@ -1,0 +1,173 @@
+---
+title: "Azure Blob Storage"
+description: "Configure pgBackRest to store backups and WAL archives in Microsoft Azure Blob Storage."
+---
+
+pgBackRest supports storing repositories in Azure Blob Storage and Azure-compatible object stores. Set `repo1-type=azure` and provide the required connection options.
+
+<Note>
+The Azure container must be created before running `stanza-create`. pgBackRest does not create containers automatically. The repository can live at the container root (`/`) but placing it in a subdirectory (e.g. `/demo`) is recommended so that other data can coexist in the same container without conflicts.
+</Note>
+
+<Warning>
+Do **not** enable the "hierarchical namespace" (Azure Data Lake Storage Gen2) feature on the container. Hierarchical namespaces change how objects are deleted, which causes errors during `expire`.
+</Warning>
+
+## Required options
+
+| Option | Description |
+|---|---|
+| `repo1-azure-account` | Azure storage account name |
+| `repo1-azure-container` | Name of the blob container |
+| `repo1-azure-key` | Shared key (base64-encoded) or SAS token, depending on `repo1-azure-key-type` |
+| `repo1-azure-key-type` | Authentication method: `shared` (default), `sas`, or `auto` |
+
+## Basic configuration
+
+<Steps>
+  <Step title="Create the container">
+    Create the container in the Azure portal, Azure CLI, or ARM template. Note the storage account name and account key.
+  </Step>
+
+  <Step title="Add Azure options to pgbackrest.conf">
+    ```ini
+    [global]
+    repo1-type=azure
+    repo1-path=/demo
+    repo1-azure-account=mystorageaccount
+    repo1-azure-container=pgbackrest
+    repo1-azure-key=<base64-encoded-account-key>
+
+    [demo]
+    pg1-path=/var/lib/postgresql/14/main
+    ```
+  </Step>
+
+  <Step title="Create the stanza">
+    ```bash
+    pgbackrest --stanza=demo stanza-create
+    ```
+  </Step>
+
+  <Step title="Enable file bundling (recommended)">
+    File creation in Azure Blob Storage has higher latency than a local filesystem. Bundling small files together significantly improves backup and restore performance.
+
+    ```ini
+    [global]
+    repo1-bundle=y
+    ```
+  </Step>
+</Steps>
+
+## Authentication methods
+
+pgBackRest supports three authentication methods for Azure, controlled by `repo1-azure-key-type`.
+
+<Tabs>
+  <Tab title="Shared key (default)">
+    Authenticate using the storage account's access key. The key must be provided as a **base64-encoded** string (Azure displays it already base64-encoded in the portal).
+
+    ```ini
+    [global]
+    repo1-type=azure
+    repo1-azure-account=mystorageaccount
+    repo1-azure-container=pgbackrest
+    repo1-azure-key-type=shared
+    repo1-azure-key=dGhpcyBpcyBhIHRlc3Q=
+    ```
+
+    <Tip>
+    Store the key in a separate configuration file with restricted permissions (mode `0640`) and reference it with `--config-include-path` to avoid exposing secrets in the main config file.
+    </Tip>
+  </Tab>
+
+  <Tab title="SAS token">
+    A Shared Access Signature (SAS) token grants scoped, time-limited access to the container without exposing the account key. Set `repo1-azure-key-type=sas` and provide the SAS query string as `repo1-azure-key`.
+
+    ```ini
+    [global]
+    repo1-type=azure
+    repo1-azure-account=mystorageaccount
+    repo1-azure-container=pgbackrest
+    repo1-azure-key-type=sas
+    repo1-azure-key=sv=2022-11-02&ss=b&srt=co&sp=rwdlacupiytfx&...
+    ```
+
+    Generate a SAS token with at minimum read, write, delete, list, create, and add permissions scoped to the container.
+  </Tab>
+
+  <Tab title="Managed identity">
+    When running on an Azure VM, App Service, or AKS pod with a managed identity assigned, set `repo1-azure-key-type=auto`. pgBackRest fetches an OAuth2 bearer token from the Azure Instance Metadata Service (IMDS) at `169.254.169.254` automatically and refreshes it before it expires.
+
+    No `repo1-azure-key` is required.
+
+    ```ini
+    [global]
+    repo1-type=azure
+    repo1-path=/demo
+    repo1-azure-account=mystorageaccount
+    repo1-azure-container=pgbackrest
+    repo1-azure-key-type=auto
+    ```
+
+    Ensure the managed identity has the **Storage Blob Data Contributor** role (or equivalent) on the container.
+  </Tab>
+</Tabs>
+
+## URI style
+
+By default pgBackRest uses host-style URIs: `https://<account>.blob.core.windows.net/<container>/...`. Set `repo1-azure-uri-style=path` for emulators such as Azurite that require path-style URIs.
+
+```ini
+# Azurite (local emulator) example
+repo1-type=azure
+repo1-azure-account=devstoreaccount1
+repo1-azure-container=pgbackrest
+repo1-azure-key-type=shared
+repo1-azure-key=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==
+repo1-azure-uri-style=path
+repo1-storage-host=127.0.0.1
+repo1-storage-verify-tls=n
+```
+
+## TLS and SSL options
+
+| Option | Default | Description |
+|---|---|---|
+| `repo1-storage-verify-tls` | `y` | Verify the server TLS certificate. Set to `n` for self-signed certs in test environments. |
+| `repo1-storage-ca-file` | — | Path to a PEM CA bundle to use instead of the system CA store. |
+| `repo1-storage-ca-path` | — | Directory containing hashed CA certificates (OpenSSL `c_rehash` format). |
+
+## Complete example
+
+```ini
+[global]
+# Azure Blob Storage repository
+repo1-type=azure
+repo1-path=/demo
+repo1-azure-account=mystorageaccount
+repo1-azure-container=pgbackrest
+repo1-azure-key=<base64-encoded-account-key>
+
+# Optional: client-side encryption
+repo1-cipher-type=aes-256-cbc
+repo1-cipher-pass=<strong-random-passphrase>
+
+# Performance tuning
+repo1-bundle=y
+process-max=4
+
+[global:archive-push]
+compress-level=3
+
+[demo]
+pg1-path=/var/lib/postgresql/14/main
+```
+
+Once configured, all pgBackRest commands work exactly as with a local repository:
+
+```bash
+pgbackrest --stanza=demo --log-level-console=info backup
+pgbackrest --stanza=demo info
+pgbackrest --stanza=demo --delta restore
+```

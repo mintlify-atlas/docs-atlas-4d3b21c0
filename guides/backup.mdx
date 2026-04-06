@@ -1,0 +1,278 @@
+---
+title: "Backup"
+description: "Run full, differential, and incremental backups of your PostgreSQL cluster with pgBackRest."
+---
+
+A backup is a consistent copy of a database cluster that can be restored to recover from a hardware failure, to perform Point-In-Time Recovery, or to bring up a new standby.
+
+## Backup types
+
+<CardGroup cols={3}>
+  <Card title="Full" icon="database">
+    Copies the entire database cluster. Always self-contained — no dependency on other backups. The first backup of any stanza is always full.
+  </Card>
+  <Card title="Differential" icon="code-compare">
+    Copies only files changed since the last full backup. Requires both the differential backup and its parent full backup to restore.
+  </Card>
+  <Card title="Incremental" icon="layers">
+    Copies only files changed since the last backup of any type. Requires all prior incrementals, the parent differential (if any), and the parent full backup to restore.
+  </Card>
+</CardGroup>
+
+```bash
+# Full backup
+pgbackrest --stanza=demo --type=full backup
+
+# Differential backup
+pgbackrest --stanza=demo --type=diff backup
+
+# Incremental backup (default when a prior backup exists)
+pgbackrest --stanza=demo --type=incr backup
+```
+
+<Note>
+If no prior backup exists when `--type=diff` or `--type=incr` is requested, pgBackRest automatically promotes it to a full backup and logs a warning.
+</Note>
+
+## Running your first backup
+
+<Steps>
+  <Step title="Configure WAL archiving">
+    Before taking any backup, WAL archiving must be enabled in `postgresql.conf`:
+
+    ```ini
+    archive_mode = on
+    archive_command = 'pgbackrest --stanza=demo archive-push %p'
+    ```
+
+    Restart PostgreSQL after making this change.
+  </Step>
+  <Step title="Create the stanza">
+    ```bash
+    pgbackrest --stanza=demo stanza-create
+    ```
+  </Step>
+  <Step title="Verify archiving">
+    ```bash
+    pgbackrest --stanza=demo check
+    ```
+  </Step>
+  <Step title="Run a full backup">
+    ```bash
+    pgbackrest --stanza=demo --type=full --log-level-console=info backup
+    ```
+  </Step>
+</Steps>
+
+## Common backup options
+
+### Start fast (`--start-fast`)
+
+By default pgBackRest waits for the next regularly scheduled PostgreSQL checkpoint before starting the backup. On busy clusters with large `checkpoint_timeout` values this can delay the backup significantly. Setting `start-fast=y` forces an immediate checkpoint so the backup starts right away.
+
+```ini
+# /etc/pgbackrest/pgbackrest.conf
+[global]
+start-fast=y
+```
+
+The additional checkpoint should have minimal performance impact since backups typically run once per day.
+
+### Stop auto (`--stop-auto`)
+
+When `stop-auto=y` is set, pgBackRest will call `pg_stop_backup()` on behalf of a failed backup if it detects that backup is still in progress from a previous run. This cleans up stale backup state automatically.
+
+```ini
+[global]
+stop-auto=y
+```
+
+### Parallel processing (`--process-max`)
+
+Increasing `process-max` enables parallel file transfer and dramatically speeds up both backups and restores. Set it based on available CPU cores and I/O capacity.
+
+```ini
+[global]
+process-max=4
+```
+
+### Compression (`--compress-type`, `--compress-level`)
+
+pgBackRest supports multiple compression algorithms. Zstandard (`zst`) is recommended because it is significantly faster than gzip while achieving similar compression ratios.
+
+```ini
+[global]
+compress-type=zst
+compress-level=3
+```
+
+Valid values for `compress-type`: `none`, `gz`, `bz2`, `lz4`, `zst`.
+
+<Tip>
+For `archive-push`, you can configure a lower compression level independently to speed up WAL archiving without affecting backup compression:
+
+```ini
+[global:archive-push]
+compress-level=3
+```
+</Tip>
+
+## Block-level incremental backup
+
+Block incremental backups save repository space by storing only the changed portions of a file rather than the entire file. This is especially beneficial for large, frequently updated database files.
+
+Enable block incremental with `--repo-block`. File bundling (`--repo-bundle`) must also be enabled.
+
+```ini
+[global]
+repo1-bundle=y
+repo1-block=y
+```
+
+```bash
+pgbackrest --stanza=demo --type=incr backup
+```
+
+### How it works
+
+pgBackRest divides each file into blocks and computes an xxHash checksum for each block. On subsequent backups only blocks whose checksum has changed are transferred and stored. The block map — which records where each block lives across backup sets — is updated and stored with the new backup.
+
+Block size scales automatically with file size (ranging from 8 KiB to 88 KiB), so large tables use larger blocks (fewer map entries, better compression per super-block) and smaller tables use smaller blocks (finer-grained change tracking).
+
+<Info>
+Block incremental is most effective for `diff` and `incr` backup types. It works best when enabled from the beginning of a backup chain so all backups share the same block structure.
+</Info>
+
+## Backup from standby
+
+pgBackRest can run backups against a standby host instead of the primary, reducing load on the primary during the backup window.
+
+```ini
+# /etc/pgbackrest/pgbackrest.conf (repository host)
+[demo]
+pg1-path=/var/lib/postgresql/data
+pg1-host=pg-primary
+pg2-path=/var/lib/postgresql/data
+pg2-host=pg-standby
+
+[global]
+backup-standby=y
+```
+
+```bash
+pgbackrest --stanza=demo backup
+```
+
+pgBackRest starts and stops the backup on the primary, copies replicated files from the standby, then copies the remaining non-replicated files (logs, statistics) from the primary. The resulting backup is identical to one taken directly from the primary.
+
+<Note>
+Both the primary and standby must be reachable. If more than one standby is configured, pgBackRest uses the first running standby it finds. If no standby is available and `backup-standby=prefer` is set, pgBackRest falls back to the primary with a warning.
+</Note>
+
+## Backup resume
+
+If a backup is interrupted (process crash, network failure, etc.), pgBackRest automatically resumes it on the next run rather than starting over. It detects the in-progress backup, validates the already-transferred files, removes any that cannot be verified, and continues from where it left off.
+
+Resume is only supported for full backups and requires that the pgBackRest version and compression settings match. If they do not match, the partial backup is removed and a fresh backup begins.
+
+```bash
+# Simply re-run the same command — resume happens automatically
+pgbackrest --stanza=demo --type=full backup
+```
+
+## Page checksum validation
+
+When PostgreSQL is configured with data checksums (`initdb --data-checksums`), pgBackRest automatically validates page checksums during backup. Any page with a checksum error is reported in the backup log.
+
+Checksum validation is controlled by the `checksum-page` option. It is enabled automatically when online backups detect that the cluster has checksums enabled.
+
+```bash
+pgbackrest --stanza=demo --checksum-page backup
+```
+
+<Warning>
+For differential and incremental backups, `checksum-page` must stay consistent with the parent full backup. pgBackRest will reset the option and log a warning if you try to change it mid-chain.
+</Warning>
+
+## File bundling
+
+Bundling combines many small files into a single repository object, reducing per-file overhead on object stores (S3, GCS, Azure) and file systems with large block sizes. It also eliminates the storage cost of zero-length files.
+
+```ini
+[global]
+repo1-bundle=y
+```
+
+```bash
+pgbackrest --stanza=demo --type=full backup
+```
+
+Without bundling a full backup may produce thousands of individual files in the repository. With bundling the total file count is dramatically lower.
+
+<Note>
+Bundled files cannot be individually resumed. Avoid setting `repo-bundle-limit` too high to minimize the amount of work lost if a backup is interrupted.
+</Note>
+
+Tuning options:
+- `repo-bundle-size` — maximum size of a single bundle (default is suitable for most cases).
+- `repo-bundle-limit` — files smaller than this limit are eligible for bundling.
+
+## Annotating backups
+
+You can attach arbitrary key/value annotations to a backup for tracking purposes (e.g., source environment, change ticket, operator name).
+
+```bash
+# Add annotations at backup time
+pgbackrest --stanza=demo \
+  --annotation=source="nightly-cron" \
+  --annotation=ticket=CHANGE-1234 \
+  --type=full backup
+```
+
+Annotations appear in `info` output when a specific backup set is queried:
+
+```bash
+pgbackrest --stanza=demo --set=20240101-060000F info
+```
+
+To add, modify, or remove annotations after the backup has completed, use the `annotate` command:
+
+```bash
+# Remove the 'ticket' annotation and add a new one
+pgbackrest --stanza=demo \
+  --set=20240101-060000F \
+  --annotation=ticket= \
+  --annotation=verified=yes \
+  annotate
+```
+
+## Scheduling backups
+
+A typical cron schedule runs a full backup weekly and differential backups on remaining days:
+
+```bash
+# /etc/cron.d/pgbackrest
+# Full backup every Sunday at 06:30
+30 06 * * 0   postgres pgbackrest --stanza=demo --type=full backup
+
+# Differential backup Monday–Saturday at 06:30
+30 06 * * 1-6 postgres pgbackrest --stanza=demo --type=diff backup
+```
+
+If the cron is installed mid-week, the first differential run will automatically be promoted to a full backup since no prior full backup exists for that day.
+
+<Tip>
+After configuring a backup schedule, configure retention so old backups are expired automatically. See the retention documentation for details on `repo1-retention-full` and `repo1-retention-diff`.
+</Tip>
+
+## Viewing backup information
+
+```bash
+pgbackrest --stanza=demo info
+```
+
+For JSON output (useful for monitoring):
+
+```bash
+pgbackrest --stanza=demo --output=json info
+```
